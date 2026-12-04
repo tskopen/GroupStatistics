@@ -140,13 +140,15 @@ foreach (['ami', 'pai'] as $key) {
 opaApplyImportPreview($db, $tiedImportDraftId, $pooledCategoryPreview, 'assessment-spotchecks.xlsx', hash('sha256', 'assessment-spotchecks'), 'test-admin');
 $tiedRankCheck = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
 $tiedRanksCleared = true;
+$tiedRankDebug = [];
 foreach (['ami' => 88.0, 'pai' => 90.0] as $key => $expectedScore) {
     $tiedRankCheck->execute([$tiedImportDraftId, (int)$categoryByKey[$key]['id']]);
     $saved = $tiedRankCheck->fetch(PDO::FETCH_ASSOC);
+    $tiedRankDebug[$key] = $saved;
     if (!$saved || $saved['category_rank'] !== null || abs((float)$saved['category_score'] - $expectedScore) > 0.000001) $tiedRanksCleared = false;
 }
 check($tiedRanksCleared,
-    'applying tied pooled AMI and PAI imports clears inherited ranks instead of retaining stale rankings');
+    'applying tied pooled AMI and PAI imports clears inherited ranks instead of retaining stale rankings: ' . json_encode($tiedRankDebug));
 $nmfMarchingApplied = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=10');
 $nmfMarchingApplied->execute([$tiedImportDraftId, (int)$categoryByKey['nmfmarching']['id']]);
 $nmfMarchingAppliedRow = $nmfMarchingApplied->fetch(PDO::FETCH_ASSOC);
