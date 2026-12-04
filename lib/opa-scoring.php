@@ -911,6 +911,24 @@ function opaParseNumericValue($value): ?float {
 function opaMatchCategory(string $label, array $categories): ?array {
     $needle = opaNormalizeHeader($label);
     if ($needle === '') return null;
+
+    // Worksheet names often include unit, clothing, and reporting-period
+    // prefixes (for example "NMF Blues PAI 1"). Resolve those explicit
+    // assessment aliases before falling back to exact category-name matching.
+    $embeddedAliases = [
+        'nmfmarching' => ['nmfmarching', 'nmfmarch'],
+        'ami' => ['nnamispotcheck', 'amispotcheck'],
+        'ppnonoticeami' => ['ppnonoticeami', 'ppnonotice', 'nonoticeami'],
+        'pai' => ['pai'],
+    ];
+    foreach ($embeddedAliases as $canonical => $aliases) {
+        foreach ($aliases as $alias) {
+            if (strpos($needle, $alias) === false) continue;
+            $category = opaMatchWideCategory($canonical, $categories);
+            if ($category && (int)$category['is_active'] === 1) return $category;
+        }
+    }
+
     $matches = [];
     foreach ($categories as $category) {
         $key = opaNormalizeHeader((string)$category['category_key']);
@@ -937,10 +955,10 @@ function opaMatchWideCategory(string $label, array $categories): ?array {
         'nmfmarching' => ['nmfmarching', 'nmfmarch'],
         'marching' => ['marching'],
         'sami' => ['sami'],
-        'ami' => ['ami'],
+        'ami' => ['ami', 'nnamispotcheck', 'amispotcheck'],
         'pai' => ['pai'],
         'cai' => ['cai'],
-        'ppnonoticeami' => ['ppnonoticeami', 'ppnonotice'],
+        'ppnonoticeami' => ['ppnonoticeami', 'ppnonotice', 'nonoticeami'],
         'commissioningeducation' => ['commissioningeducation'],
         'knowledgetesting' => ['knowledgetesting'],
         'groupcommander' => ['groupcommander'],
@@ -1093,8 +1111,14 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
             });
             $tie = false;
             for ($i=1; $i<count($ordered); $i++) if (abs((float)$ordered[$i-1]['category_score']-(float)$ordered[$i]['category_score'])<0.0000001) {$tie=true;break;}
-            if ($tie) $warnings[] = $cat['display_name'] . ': tied pooled averages; ranks left blank for manual resolution.';
-            else foreach ($ordered as $i=>$row) $records[$categoryId][$row['squadron_id']]['category_rank'] = $i+1;
+            if ($tie) {
+                $warnings[] = $cat['display_name'] . ': tied pooled averages; ranks left blank for manual resolution.';
+                // A pooled tie invalidates inherited ranks too. Mark this
+                // explicitly so applying the import clears stale ranks instead
+                // of treating null as "keep the previous value".
+                foreach ($records[$categoryId] as &$record) $record['clear_rank'] = true;
+                unset($record);
+            } else foreach ($ordered as $i=>$row) $records[$categoryId][$row['squadron_id']]['category_rank'] = $i+1;
         } elseif (count($records[$categoryId]) !== 10) $warnings[] = $cat['display_name'] . ': raw pooled scores found for ' . count($records[$categoryId]) . ' of ten squadrons; ranks not inferred.';
         else $warnings[] = $cat['display_name'] . ': ranking direction is manual; ranks not inferred.';
     }
@@ -1295,11 +1319,11 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
     try {
         $now = opaNow();
         $update = $db->prepare("UPDATE scoring_draft_scores SET
-            category_rank=COALESCE(?,category_rank),
-            rank_source=CASE WHEN ? IS NULL THEN rank_source ELSE 'import' END,
+            category_rank=CASE WHEN ?=1 THEN NULL WHEN ? IS NULL THEN category_rank ELSE ? END,
+            rank_source=CASE WHEN ?=1 THEN 'import' WHEN ? IS NULL THEN rank_source ELSE 'import' END,
             category_score=COALESCE(?,category_score),
             score_source=CASE WHEN ? IS NULL THEN score_source ELSE 'import' END,
-            source_rank=COALESCE(?,source_rank),
+            source_rank=CASE WHEN ?=1 THEN NULL ELSE COALESCE(?,source_rank) END,
             source_measurement=COALESCE(?,source_measurement),
             entry_source='import', validation_note=?, updated_at=?
             WHERE draft_id=? AND category_id=? AND squadron_id=?");
@@ -1312,10 +1336,12 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
             if (!$category || (int)$category['is_active'] !== 1) continue;
             $categoryNames[] = $category['display_name'];
             foreach ($squadronRecords as $squadronId => $record) {
+                $clearRank = !empty($record['clear_rank']) ? 1 : 0;
                 $update->execute([
-                    $record['category_rank'], $record['category_rank'],
+                    $clearRank, $record['category_rank'], $record['category_rank'],
+                    $clearRank, $record['category_rank'],
                     $record['category_score'], $record['category_score'],
-                    $record['source_rank'], $record['source_measurement'],
+                    $clearRank, $record['source_rank'], $record['source_measurement'],
                     '', $now, $draftId, (int)$categoryId, (int)$squadronId,
                 ]);
                 $recordCount++;
