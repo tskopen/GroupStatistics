@@ -1322,11 +1322,11 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
     try {
         $now = opaNow();
         $update = $db->prepare("UPDATE scoring_draft_scores SET
-            category_rank=CASE WHEN ?=1 THEN NULL WHEN ? IS NULL THEN category_rank ELSE ? END,
-            rank_source=CASE WHEN ?=1 THEN 'import' WHEN ? IS NULL THEN rank_source ELSE 'import' END,
+            category_rank=CASE WHEN CAST(? AS INTEGER)=1 THEN NULL WHEN ? IS NULL THEN category_rank ELSE ? END,
+            rank_source=CASE WHEN CAST(? AS INTEGER)=1 THEN 'import' WHEN ? IS NULL THEN rank_source ELSE 'import' END,
             category_score=COALESCE(?,category_score),
             score_source=CASE WHEN ? IS NULL THEN score_source ELSE 'import' END,
-            source_rank=CASE WHEN ?=1 THEN NULL ELSE COALESCE(?,source_rank) END,
+            source_rank=CASE WHEN CAST(? AS INTEGER)=1 THEN NULL ELSE COALESCE(?,source_rank) END,
             source_measurement=COALESCE(?,source_measurement),
             entry_source='import', validation_note=?, updated_at=?
             WHERE draft_id=? AND category_id=? AND squadron_id=?");
