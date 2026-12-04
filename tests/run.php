@@ -148,7 +148,7 @@ foreach (['ami' => 88.0, 'pai' => 90.0] as $key => $expectedScore) {
     if (!$saved || $saved['category_rank'] !== null || abs((float)$saved['category_score'] - $expectedScore) > 0.000001) $tiedRanksCleared = false;
 }
 check($tiedRanksCleared,
-    'applying tied pooled AMI and PAI imports clears inherited ranks instead of retaining stale rankings: ' . json_encode($tiedRankDebug));
+    'applying tied pooled AMI and PAI imports clears inherited ranks instead of retaining stale rankings');
 $nmfMarchingApplied = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=10');
 $nmfMarchingApplied->execute([$tiedImportDraftId, (int)$categoryByKey['nmfmarching']['id']]);
 $nmfMarchingAppliedRow = $nmfMarchingApplied->fetch(PDO::FETCH_ASSOC);
