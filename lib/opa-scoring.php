@@ -967,6 +967,9 @@ function opaMatchWideCategory(string $label, array $categories): ?array {
     $canonicalize = static function (string $value) use ($aliasGroups): string {
         foreach ($aliasGroups as $canonical => $aliases) {
             if ($value === $canonical || in_array($value, $aliases, true)) return $canonical;
+            foreach ($aliases as $alias) {
+                if (strlen($alias) >= 4 && strpos($value, $alias) === 0) return $canonical;
+            }
         }
         return $value;
     };
