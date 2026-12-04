@@ -73,6 +73,89 @@ check(!(bool)$db->query("SELECT 1 FROM event_type_config WHERE event_type='award
 check((int)$db->query("SELECT COUNT(*) FROM scoring_categories WHERE military_weight>0 AND is_active=1")->fetchColumn() === 5, 'OPA migration configures five weighted Military categories');
 
 $categoryRows = opaGetCategories($db);
+$categoryByKey = [];
+foreach ($categoryRows as $category) $categoryByKey[$category['category_key']] = $category;
+check((int)($categoryByKey['nmfmarching']['military_weight'] ?? -1) === 0
+    && (int)($categoryByKey['nmfmarching']['is_active'] ?? 0) === 1,
+    'NMF Marching exists as an active tracking-only category with zero OPA weight');
+check((opaMatchCategory('NMF Blues PAI 1', $categoryRows)['category_key'] ?? null) === 'pai'
+    && (opaMatchCategory('NMF OCPs PAI 1', $categoryRows)['category_key'] ?? null) === 'pai'
+    && (opaMatchCategory('Unit PAI 1', $categoryRows)['category_key'] ?? null) === 'pai',
+    'NMF Blues, NMF OCPs, and Unit PAI worksheet names map to PAI');
+check((opaMatchCategory('NN AMI Spot Check 1', $categoryRows)['category_key'] ?? null) === 'ami'
+    && (opaMatchCategory('NN AMI Spot Check 5', $categoryRows)['category_key'] ?? null) === 'ami',
+    'NN AMI spot-check worksheet names map to AMI');
+check((opaMatchCategory('NMF Marching 1', $categoryRows)['category_key'] ?? null) === 'nmfmarching',
+    'NMF Marching worksheet names map to their own category instead of generic Marching');
+
+$makeRawAssessmentSheet = static function (string $name, callable $scoreForSquadron): array {
+    $rows = [['row_number' => 1, 'cells' => [0 => 'Unit', 1 => 'Score']]];
+    for ($sid = 1; $sid <= 10; $sid++) {
+        $rows[] = [
+            'row_number' => $sid + 1,
+            'cells' => [0 => 'CS' . str_pad((string)$sid, 2, '0', STR_PAD_LEFT), 1 => (string)$scoreForSquadron($sid)],
+        ];
+    }
+    return ['name' => $name, 'rows' => $rows];
+};
+$pooledCategorySheets = [];
+foreach (['NMF Blues PAI 1', 'NMF OCPs PAI 1', 'Unit PAI 1'] as $name) {
+    $pooledCategorySheets[] = $makeRawAssessmentSheet($name, static fn($sid) => 90);
+}
+foreach ([1, 2, 3, 5] as $number) {
+    $pooledCategorySheets[] = $makeRawAssessmentSheet('NN AMI Spot Check ' . $number, static fn($sid) => 88);
+}
+foreach ([1, 2, 3, 4] as $number) {
+    $pooledCategorySheets[] = $makeRawAssessmentSheet('NMF Marching ' . $number, static fn($sid) => 60 + $sid);
+}
+$pooledCategoryPreview = opaBuildPooledAverageImportPreview($pooledCategorySheets, $categoryRows);
+$paiPooledRows = $pooledCategoryPreview['records'][(int)$categoryByKey['pai']['id']] ?? [];
+$amiPooledRows = $pooledCategoryPreview['records'][(int)$categoryByKey['ami']['id']] ?? [];
+$nmfMarchingPooledRows = $pooledCategoryPreview['records'][(int)$categoryByKey['nmfmarching']['id']] ?? [];
+check($pooledCategoryPreview['identified_sheets'] === 11
+    && count($paiPooledRows) === 10
+    && count($amiPooledRows) === 10
+    && count($nmfMarchingPooledRows) === 10,
+    'pooled imports recognize all supplied NMF PAI, NN AMI spot-check, and NMF Marching worksheets');
+check(abs((float)$paiPooledRows[1]['category_score'] - 90.0) < 0.000001
+    && abs((float)$amiPooledRows[1]['category_score'] - 88.0) < 0.000001
+    && abs((float)$nmfMarchingPooledRows[1]['category_score'] - 61.0) < 0.000001
+    && (int)$nmfMarchingPooledRows[10]['category_rank'] === 1
+    && (int)$nmfMarchingPooledRows[1]['category_rank'] === 10,
+    'pooled means combine like categories and rank NMF Marching independently');
+check($paiPooledRows[1]['category_rank'] === null
+    && $amiPooledRows[1]['category_rank'] === null
+    && !empty($paiPooledRows[1]['clear_rank'])
+    && !empty($amiPooledRows[1]['clear_rank'])
+    && count(array_filter($pooledCategoryPreview['warnings'], static fn($warning) => str_contains($warning, 'tied pooled averages'))) === 2,
+    'tied pooled AMI and PAI averages keep ranks blank and emit manual-resolution warnings');
+
+$tiedImportDraftId = opaCreateDraft($db, 'test-admin', 'Tied pooled assessment import');
+$tiedRankSeed = $db->prepare('UPDATE scoring_draft_scores SET category_rank=?,category_score=? WHERE draft_id=? AND category_id=? AND squadron_id=?');
+foreach (['ami', 'pai'] as $key) {
+    for ($sid = 1; $sid <= 10; $sid++) {
+        $tiedRankSeed->execute([$sid, 80 + $sid, $tiedImportDraftId, (int)$categoryByKey[$key]['id'], $sid]);
+    }
+}
+opaApplyImportPreview($db, $tiedImportDraftId, $pooledCategoryPreview, 'assessment-spotchecks.xlsx', hash('sha256', 'assessment-spotchecks'), 'test-admin');
+$tiedRankCheck = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
+$tiedRanksCleared = true;
+$tiedRankDebug = [];
+foreach (['ami' => 88.0, 'pai' => 90.0] as $key => $expectedScore) {
+    $tiedRankCheck->execute([$tiedImportDraftId, (int)$categoryByKey[$key]['id']]);
+    $saved = $tiedRankCheck->fetch(PDO::FETCH_ASSOC);
+    $tiedRankDebug[$key] = $saved;
+    if (!$saved || $saved['category_rank'] !== null || abs((float)$saved['category_score'] - $expectedScore) > 0.000001) $tiedRanksCleared = false;
+}
+check($tiedRanksCleared,
+    'applying tied pooled AMI and PAI imports clears inherited ranks instead of retaining stale rankings');
+$nmfMarchingApplied = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=10');
+$nmfMarchingApplied->execute([$tiedImportDraftId, (int)$categoryByKey['nmfmarching']['id']]);
+$nmfMarchingAppliedRow = $nmfMarchingApplied->fetch(PDO::FETCH_ASSOC);
+check($nmfMarchingAppliedRow
+    && (int)$nmfMarchingAppliedRow['category_rank'] === 1
+    && abs((float)$nmfMarchingAppliedRow['category_score'] - 70.0) < 0.000001,
+    'applying pooled NMF Marching results writes their own category score and rank');
 $draftId = opaCreateDraft($db, 'test-admin', 'OPA test draft');
 $draftUpdate = $db->prepare('UPDATE scoring_draft_scores SET category_rank=?,category_score=?,updated_at=? WHERE draft_id=? AND category_id=? AND squadron_id=?');
 foreach ($categoryRows as $category) {
@@ -744,6 +827,50 @@ foreach ([
         putenv($name . '=' . $value);
     }
 }
+
+// NMF Marching is tracked between publications but has no effect on OPA until
+// a future migration explicitly assigns it a Military weight.
+$nmfTrackingCategory = $categoryByKey['nmfmarching'];
+$previousTrackingPublicationId = opaGetLatestPublicationId($db);
+$previousTrackingBoard = [];
+foreach (opaGetPublishedLeaderboard($db, $previousTrackingPublicationId) as $row) {
+    $previousTrackingBoard[(int)$row['squadron_id']] = (float)$row['opa'];
+}
+$nmfTrackingDraftId = opaCreateDraft($db, 'test-admin', 'NMF Marching tracking change');
+$nmfTrackingUpdate = $db->prepare('UPDATE scoring_draft_scores SET category_rank=?,category_score=?,updated_at=? WHERE draft_id=? AND category_id=? AND squadron_id=?');
+for ($sid = 1; $sid <= 10; $sid++) {
+    $nmfTrackingUpdate->execute([11 - $sid, 70 + $sid, date('c'), $nmfTrackingDraftId, (int)$nmfTrackingCategory['id'], $sid]);
+}
+$nmfTrackingStatuses = opaGetDraftCategoryStatuses($db, $nmfTrackingDraftId);
+$nmfTrackingPublication = opaPublishDraft($db, $nmfTrackingDraftId, 'test-admin', 'NMF Marching tracking-only update');
+$currentTrackingBoard = [];
+foreach (opaGetPublishedLeaderboard($db, (int)$nmfTrackingPublication['publication_id']) as $row) {
+    $currentTrackingBoard[(int)$row['squadron_id']] = (float)$row['opa'];
+}
+$trackingOpaUnchanged = count($previousTrackingBoard) === 10 && count($currentTrackingBoard) === 10;
+for ($sid = 1; $sid <= 10; $sid++) {
+    if (!isset($previousTrackingBoard[$sid], $currentTrackingBoard[$sid])
+        || abs($previousTrackingBoard[$sid] - $currentTrackingBoard[$sid]) > 0.000001) $trackingOpaUnchanged = false;
+}
+$nmfTrackingComparison = opaGetPublicationCategoryComparison($db, (int)$previousTrackingPublicationId, (int)$nmfTrackingPublication['publication_id']);
+$nmfTrackingComparisonRow = null;
+foreach ($nmfTrackingComparison as $comparisonRow) if ($comparisonRow['key'] === 'nmfmarching') $nmfTrackingComparisonRow = $comparisonRow;
+check(($nmfTrackingStatuses[(int)$nmfTrackingCategory['id']] ?? '') === 'updated'
+    && $nmfTrackingComparisonRow !== null
+    && abs((float)$nmfTrackingComparisonRow['squadrons'][0]['change']['score']) > 0.000001,
+    'NMF Marching appears as its own category with publication-to-publication change tracking');
+check($trackingOpaUnchanged,
+    'zero-weight NMF Marching score changes do not alter any squadron OPA value');
+
+$incompleteTrackingDraftId = opaCreateDraft($db, 'test-admin', 'Incomplete tracking-only category');
+$db->prepare('UPDATE scoring_draft_scores SET category_rank=NULL,category_score=NULL WHERE draft_id=? AND category_id=?')
+    ->execute([$incompleteTrackingDraftId, (int)$nmfTrackingCategory['id']]);
+$incompleteTrackingPublication = opaPublishDraft($db, $incompleteTrackingDraftId, 'test-admin');
+$incompleteTrackingRows = $db->prepare('SELECT COUNT(*) FROM scoring_publication_scores WHERE publication_id=? AND category_key=?');
+$incompleteTrackingRows->execute([(int)$incompleteTrackingPublication['publication_id'], 'nmfmarching']);
+check((int)$incompleteTrackingRows->fetchColumn() === 0
+    && count(array_filter($incompleteTrackingPublication['warnings'], static fn($warning) => str_contains($warning, 'incomplete non-weighted tracking data'))) === 1,
+    'an incomplete zero-weight NMF tracking category is skipped with a warning and does not block OPA publication');
 
 @unlink($dataDir.'/brackets.json.legacy.bak');
 @rmdir($dataDir);

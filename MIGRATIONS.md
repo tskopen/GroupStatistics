@@ -35,3 +35,4 @@ Migrations are transactional. A failed migration is rolled back and is retried o
 - `014_live_event_results.php` — temporary display-only event results, retired by migration 015.
 - `015_retire_legacy_event_board.php` — removes retired generic event-board data and table.
 - `016_flight_competitions.php` — squadron-scoped flights, competitions, and separately published results; composite foreign keys prevent cross-squadron result assignment.
+- `023_nmf_marching_tracking.php` — adds NMF Marching as a separate, zero-weight category for change tracking without changing OPA.
