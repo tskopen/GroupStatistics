@@ -339,8 +339,31 @@ function opaPublishDraft(PDO $db, int $draftId, string $username, string $descri
     $filenameStmt = $db->prepare('SELECT file_name FROM scoring_imports WHERE draft_id=? ORDER BY id DESC LIMIT 1');
     $filenameStmt->execute([$draftId]);
     $filename = $filenameStmt->fetchColumn();
-    $militaryCategories = array_values(array_filter($categories, static fn($category) => (float)($category['military_weight'] ?? 0) > 0));
-    $categoryNames = array_map(static fn($category) => $category['display_name'], $militaryCategories);
+    // Non-weighted categories are tracking-only. Publish them when all ten
+    // squadrons have a rank and score, but do not let a not-yet-populated
+    // tracking category block an otherwise complete OPA publication.
+    $publicationCategories = [];
+    $publicationWarnings = $validation['warnings'];
+    foreach ($categories as $category) {
+        $categoryId = (int)$category['id'];
+        $complete = true;
+        foreach ($squadrons as $squadron) {
+            $snapshotRow = $rows[$categoryId][(int)$squadron['id']] ?? [];
+            if (($snapshotRow['category_rank'] ?? null) === null
+                || ($snapshotRow['category_score'] ?? null) === null) {
+                $complete = false;
+                break;
+            }
+        }
+        if (!$complete) {
+            if ((float)($category['military_weight'] ?? 0) > 0) {
+                throw new RuntimeException($category['display_name'] . ': all ten squadron ranks and percentage scores are required before publication.');
+            }
+            $publicationWarnings[] = $category['display_name'] . ': incomplete non-weighted tracking data was omitted from this publication.';
+            continue;
+        }
+        $publicationCategories[] = $category;
+    }
     $now = opaNow();
 
     $db->beginTransaction();
@@ -348,7 +371,7 @@ function opaPublishDraft(PDO $db, int $draftId, string $username, string $descri
         $insertPub = $db->prepare("INSERT INTO scoring_publications
             (source_draft_id,published_at,published_by,description,data_entry_method,source_filename,records_processed,categories_json)
             VALUES(?,?,?,?,?,?,?,?)");
-        $insertPub->execute([$draftId, $now, $username, $description, $method, $filename ?: null, count($squadrons) * count($categories), json_encode(array_map(static fn($category) => $category['display_name'], $categories))]);
+        $insertPub->execute([$draftId, $now, $username, $description, $method, $filename ?: null, count($squadrons) * count($publicationCategories), json_encode(array_map(static fn($category) => $category['display_name'], $publicationCategories))]);
         $publicationId = (int)$db->lastInsertId();
 
         $previousSquadronStmt = $previousId ? $db->prepare('SELECT opa,overall_rank FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=?') : null;
@@ -378,7 +401,7 @@ function opaPublishDraft(PDO $db, int $draftId, string $username, string $descri
         $insertScore = $db->prepare("INSERT INTO scoring_publication_scores
             (publication_id,category_id,category_key,category_name,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement,previous_rank,rank_change,previous_score,score_change)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-        foreach ($categories as $category) {
+        foreach ($publicationCategories as $category) {
             $categoryId = (int)$category['id'];
             foreach ($squadrons as $squadron) {
                 $sid = (int)$squadron['id'];
@@ -409,7 +432,7 @@ function opaPublishDraft(PDO $db, int $draftId, string $username, string $descri
         $db->prepare("UPDATE scoring_drafts SET status='published',updated_by=?,updated_at=? WHERE id=?")
             ->execute([$username, $now, $draftId]);
         $db->commit();
-        return ['publication_id' => $publicationId, 'published_at' => $now, 'warnings' => $validation['warnings']];
+        return ['publication_id' => $publicationId, 'published_at' => $now, 'warnings' => array_values(array_unique($publicationWarnings))];
     } catch (Throwable $e) {
         if ($db->inTransaction()) $db->rollBack();
         throw $e;
@@ -911,6 +934,7 @@ function opaMatchWideCategory(string $label, array $categories): ?array {
     // to the same category even when its configured key is simply "mae".
     $aliasGroups = [
         'mae' => ['mae', 'majorassessmentevent'],
+        'nmfmarching' => ['nmfmarching', 'nmfmarch'],
         'marching' => ['marching'],
         'sami' => ['sami'],
         'ami' => ['ami'],
@@ -964,28 +988,37 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
     foreach ($sheets as $sheet) if (strcasecmp(trim((string)$sheet['name']), 'CG01') === 0) { $master = $sheet; break; }
 
     $mapCategory = static function (string $label) use ($categories): ?array {
-        $n = opaNormalizeHeader($label);
-        $aliases = [
-            'ppnonoticeami' => ['ppnonoticeami','nnamispotcheck','nonoticeami','spotdiscrepancies'],
+        $normalized = opaNormalizeHeader($label);
+        if ($normalized === '') return null;
+
+        // More-specific worksheet families must win before their broader
+        // assessment names. In particular, NN AMI Spot Checks are AMI data,
+        // while PP No-Notice AMI remains its own historical category.
+        $rules = [
+            'ami' => ['nnamispotcheck'],
+            'nmfmarching' => ['nmfmarching'],
+            'ppnonoticeami' => ['ppnonoticeami', 'ppnonotice', 'nonoticeami'],
             'commissioningeducation' => ['commissioningeducation'],
-            'knowledgetesting' => ['knowledgetesting','ktest'],
-            'marching' => ['marching','nmfmarching'],
-            'mae' => ['mae','majorassessmentevent','commschallenge','bagdrag'],
-            'sami' => ['sami'], 'pai' => ['pai'], 'cai' => ['cai'], 'ami' => ['ami'],
+            'knowledgetesting' => ['knowledgetesting', 'ktest'],
+            'mae' => ['majorassessmentevent', 'commschallenge', 'bagdrag', 'mae'],
+            'groupcommander' => ['groupcommander'],
+            'spotdiscrepancies' => ['spotdiscrepancies'],
+            'sami' => ['sami'],
+            'pai' => ['pai'],
+            'cai' => ['cai'],
+            'ami' => ['ami'],
+            'marching' => ['marching'],
         ];
-        foreach ($aliases as $canonical => $terms) foreach ($terms as $term) {
-            $matchesTerm = ($n === $term || strpos($n, $term) === 0);
-            // CG01 uses labels such as AMI CAI 3; classify these as CAI rather than AMI.
-            if ($canonical === 'cai' && strpos($n, 'cai') !== false) $matchesTerm = true;
-            if (!$matchesTerm) continue;
-            $category = opaMatchWideCategory($canonical, $categories);
-            if (!$category && $canonical === 'mae') $category = opaMatchWideCategory('Major Assessment Event', $categories);
-            if ($category && (int)$category['is_active'] === 1) return $category;
-            // fallback exact key/display name matching
-            foreach ($categories as $candidate) {
-                $key = opaNormalizeHeader((string)$candidate['category_key']);
-                $name = opaNormalizeHeader((string)$candidate['display_name']);
-                if ((in_array($key, $terms, true) || in_array($name, $terms, true)) && (int)$candidate['is_active'] === 1) return $candidate;
+
+        foreach ($rules as $canonical => $terms) {
+            foreach ($terms as $term) {
+                $matched = $canonical === 'mae' && $term === 'mae'
+                    ? ($normalized === 'mae' || strpos($normalized, 'mae') === 0)
+                    : strpos($normalized, $term) !== false;
+                if (!$matched) continue;
+
+                $category = opaMatchWideCategory($canonical, $categories);
+                return $category && (int)$category['is_active'] === 1 ? $category : null;
             }
         }
         return null;
