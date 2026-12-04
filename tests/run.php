@@ -141,7 +141,7 @@ opaApplyImportPreview($db, $tiedImportDraftId, $pooledCategoryPreview, 'assessme
 $tiedRankCheck = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
 $tiedRanksCleared = true;
 foreach (['ami' => 88.0, 'pai' => 90.0] as $key => $expectedScore) {
-    $tiedRankCheck->execute([$tiedImportDraftId, (int)$categoryByKey[$key]['id'], 1]);
+    $tiedRankCheck->execute([$tiedImportDraftId, (int)$categoryByKey[$key]['id']]);
     $saved = $tiedRankCheck->fetch(PDO::FETCH_ASSOC);
     if (!$saved || $saved['category_rank'] !== null || abs((float)$saved['category_score'] - $expectedScore) > 0.000001) $tiedRanksCleared = false;
 }
