@@ -43,7 +43,7 @@ function opaEnsureDraftRows(PDO $db, int $draftId): void {
     // Existing non-null draft values always win, so only missing fields are carried forward.
     $latestPublicationId = opaGetLatestPublicationId($db);
     if ($latestPublicationId === null) return;
-    $snapshotStmt = $db->prepare("SELECT category_key,squadron_id,category_rank,category_score,source_rank,source_measurement
+    $snapshotStmt = $db->prepare("SELECT category_key,squadron_id,category_rank,category_score,source_rank,source_measurement,wing_score
         FROM scoring_publication_scores WHERE publication_id=?");
     $snapshotStmt->execute([$latestPublicationId]);
     $snapshot = [];
@@ -55,9 +55,10 @@ function opaEnsureDraftRows(PDO $db, int $draftId): void {
         SET category_rank=COALESCE(category_rank,?),
             category_score=COALESCE(category_score,?),
             source_rank=COALESCE(source_rank,?),
-            source_measurement=COALESCE(source_measurement,?)
+            source_measurement=COALESCE(source_measurement,?),
+            wing_score=COALESCE(wing_score,?)
         WHERE draft_id=? AND category_id=? AND squadron_id=?
-          AND (category_rank IS NULL OR category_score IS NULL)");
+          AND (category_rank IS NULL OR category_score IS NULL OR wing_score IS NULL)");
     foreach ($categories as $category) {
         $categoryId = (int)$category['id'];
         foreach ($squadrons as $squadronId) {
@@ -68,6 +69,7 @@ function opaEnsureDraftRows(PDO $db, int $draftId): void {
                 $previous['category_score'],
                 $previous['source_rank'],
                 $previous['source_measurement'],
+                $previous['wing_score'],
                 $draftId,
                 $categoryId,
                 (int)$squadronId,
@@ -399,8 +401,8 @@ function opaPublishDraft(PDO $db, int $draftId, string $username, string $descri
 
         $previousCategoryStmt = $previousId ? $db->prepare('SELECT category_rank,category_score FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=?') : null;
         $insertScore = $db->prepare("INSERT INTO scoring_publication_scores
-            (publication_id,category_id,category_key,category_name,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement,previous_rank,rank_change,previous_score,score_change)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            (publication_id,category_id,category_key,category_name,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement,wing_score,previous_rank,rank_change,previous_score,score_change)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         foreach ($publicationCategories as $category) {
             $categoryId = (int)$category['id'];
             foreach ($squadrons as $squadron) {
@@ -423,6 +425,7 @@ function opaPublishDraft(PDO $db, int $draftId, string $username, string $descri
                     $sid, $currentRank, $currentScore, 11 - $currentRank,
                     $draftRow['source_rank'] !== null ? (int)$draftRow['source_rank'] : null,
                     $draftRow['source_measurement'],
+                    $draftRow['wing_score'] !== null ? (float)$draftRow['wing_score'] : null,
                     $previousRank, $previousRank !== null ? $previousRank - $currentRank : null,
                     $previousScore, $previousScore !== null ? $currentScore - $previousScore : null,
                 ]);
@@ -564,7 +567,7 @@ function opaGetPublicationCategoryComparison(PDO $db, int $publicationAId, int $
     }
 
     $byCategory = [];
-    $rowsStmt = $db->prepare('SELECT category_key,category_name,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement
+    $rowsStmt = $db->prepare('SELECT category_key,category_name,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement,wing_score
         FROM scoring_publication_scores WHERE publication_id=? ORDER BY category_name,squadron_id');
     foreach (['a' => $publicationAId, 'b' => $publicationBId] as $period => $publicationId) {
         $rowsStmt->execute([$publicationId]);
@@ -594,6 +597,7 @@ function opaGetPublicationCategoryComparison(PDO $db, int $publicationAId, int $
                     'score' => (float)$row['category_score'],
                     'points' => (float)$row['category_points'],
                     'source_rank' => $row['source_rank'] !== null ? (int)$row['source_rank'] : null,
+                    'wing_score' => $row['wing_score'] !== null ? (float)$row['wing_score'] : null,
                     'source_measurement' => $row['source_measurement'],
                 ];
             };
@@ -608,6 +612,7 @@ function opaGetPublicationCategoryComparison(PDO $db, int $publicationAId, int $
                     'rank_movement' => ($valueA !== null && $valueB !== null) ? $valueA['rank'] - $valueB['rank'] : null,
                     'score' => ($valueA !== null && $valueB !== null) ? $valueB['score'] - $valueA['score'] : null,
                     'points' => ($valueA !== null && $valueB !== null) ? $valueB['points'] - $valueA['points'] : null,
+                    'wing_score' => ($valueA !== null && $valueB !== null && $valueA['wing_score'] !== null && $valueB['wing_score'] !== null) ? $valueB['wing_score'] - $valueA['wing_score'] : null,
                 ],
             ];
         }
@@ -1003,20 +1008,19 @@ function opaMatchWideCategory(string $label, array $categories): ?array {
 }
 
 /** Pool raw student-level assessment scores into each unit/category average. */
-function opaBuildPooledAverageImportPreview(array $sheets, array $categories): array {
+function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bool $includeInactive = false): array {
     $sums = []; $counts = []; $warnings = []; $records = [];
     $master = null;
     foreach ($sheets as $sheet) if (strcasecmp(trim((string)$sheet['name']), 'CG01') === 0) { $master = $sheet; break; }
 
-    $mapCategory = static function (string $label) use ($categories): ?array {
+    $mapCategory = static function (string $label) use ($categories, $includeInactive): ?array {
         $normalized = opaNormalizeHeader($label);
         if ($normalized === '') return null;
 
         // More-specific worksheet families must win before their broader
-        // assessment names. In particular, NN AMI Spot Checks are AMI data,
-        // while PP No-Notice AMI remains its own historical category.
+        // assessment names. NN AMI spot checks are AMI data, while PP
+        // No-Notice AMI remains its own historical category.
         $rules = [
-            'ami' => ['nnamispotcheck'],
             'nmfmarching' => ['nmfmarching'],
             'ppnonoticeami' => ['ppnonoticeami', 'ppnonotice', 'nonoticeami'],
             'commissioningeducation' => ['commissioningeducation'],
@@ -1027,7 +1031,7 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
             'sami' => ['sami'],
             'pai' => ['pai'],
             'cai' => ['cai'],
-            'ami' => ['ami'],
+            'ami' => ['nnamispotcheck', 'ami'],
             'marching' => ['marching'],
         ];
 
@@ -1039,16 +1043,18 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
                 if (!$matched) continue;
 
                 $category = opaMatchWideCategory($canonical, $categories);
-                return $category && (int)$category['is_active'] === 1 ? $category : null;
+                return $category && ($includeInactive || (int)$category['is_active'] === 1) ? $category : null;
             }
         }
         return null;
     };
 
+    // The source workbook contains CS01-CS40. Aggregate all forty squadrons
+    // before filtering output to Group 1's CS01-CS10 records.
     $collect = static function ($unitValue, $scoreValue, array $category) use (&$sums, &$counts, &$warnings): void {
         $sid = opaParseSquadronIdentifier($unitValue);
         if ($sid === null && preg_match('/^CS0*(\d{1,2})$/i', trim((string)$unitValue), $m)) $sid = (int)$m[1];
-        if ($sid === null || $sid < 1 || $sid > 10) return;
+        if ($sid === null || $sid < 1 || $sid > 40) return;
         $score = opaParseNumericValue($scoreValue);
         if ($score === null) return;
         if ($score < 0 || $score > 100) { $warnings[] = $category['display_name'] . ': out-of-range score ignored for Squadron ' . $sid . '.'; return; }
@@ -1072,7 +1078,7 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
                 $cat = $mapCategory((string)$label);
                 if ($cat) $columns[(int)$col] = $cat;
             }
-            if (!$columns) $warnings[] = 'CG01 master sheet has no assessment columns matching active OPA categories.';
+            if (!$columns) $warnings[] = 'CG01 master sheet has no assessment columns matching the selected OPA categories.';
             foreach (array_slice($master['rows'], $hi + 1) as $row) {
                 foreach ($columns as $col => $cat) $collect($row['cells'][$unitCol] ?? '', $row['cells'][$col] ?? null, $cat);
             }
@@ -1082,8 +1088,8 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
         foreach ($sheets as $sheet) {
             $hi = null; $unitCol = null; $scoreCol = null;
             foreach (array_slice($sheet['rows'], 0, 25) as $i => $row) {
-                $u = opaFindHeaderColumn($row['cells'], ['unit']); $s = opaFindHeaderColumn($row['cells'], ['score']);
-                if ($u !== null && $s !== null) { $hi = $i; $unitCol = $u; $scoreCol = $s; break; }
+                $u = opaFindHeaderColumn($row['cells'], ['unit']); $score = opaFindHeaderColumn($row['cells'], ['score']);
+                if ($u !== null && $score !== null) { $hi = $i; $unitCol = $u; $scoreCol = $score; break; }
             }
             if ($hi === null) continue;
             $cat = $mapCategory((string)$sheet['name']);
@@ -1094,38 +1100,74 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories): a
     }
 
     foreach ($sums as $categoryId => $bySid) {
-        $cat = null; foreach ($categories as $candidate) if ((int)$candidate['id'] === (int)$categoryId) $cat = $candidate;
+        $cat = null;
+        foreach ($categories as $candidate) if ((int)$candidate['id'] === (int)$categoryId) $cat = $candidate;
         if (!$cat) continue;
+
+        $wingScores = [];
         foreach ($bySid as $sid => $sum) {
             $count = (int)$counts[$categoryId][$sid];
-            $records[$categoryId][$sid] = [
-                'category_id' => (int)$categoryId, 'squadron_id' => (int)$sid,
-                'source_rank' => null, 'category_rank' => null,
-                'category_score' => round($sum / $count, 2),
+            if ($count > 0) $wingScores[(int)$sid] = round((float)$sum / $count, 2);
+        }
+        if (!$wingScores) continue;
+
+        // Wing rank uses the per-squadron mean across the complete wing pool.
+        // Ties use competition ranking (1, 1, 3), matching ordinary Excel RANK.
+        $wingRanks = [];
+        foreach ($wingScores as $sid => $score) {
+            $rank = 1;
+            foreach ($wingScores as $otherSid => $otherScore) {
+                if ((int)$otherSid === (int)$sid) continue;
+                if ((float)$otherScore > (float)$score + 0.0000001) $rank++;
+            }
+            $wingRanks[$sid] = $rank;
+        }
+
+        $categoryRecords = [];
+        foreach ($wingScores as $sid => $wingScore) {
+            if ($sid < 1 || $sid > 10) continue;
+            $count = (int)$counts[$categoryId][$sid];
+            $categoryRecords[$sid] = [
+                'category_id' => (int)$categoryId,
+                'squadron_id' => (int)$sid,
+                'source_rank' => $wingRanks[$sid] ?? null,
+                'category_rank' => null,
+                'category_score' => $wingScore,
+                'wing_score' => $wingScore,
                 'source_measurement' => 'Pooled mean of ' . $count . ' individual scores',
             ];
         }
-        if (count($records[$categoryId]) === 10 && in_array($cat['ranking_direction'], ['higher','lower'], true)) {
-            $ordered = array_values($records[$categoryId]);
+
+        if (count($wingScores) < 40) {
+            $warnings[] = $cat['display_name'] . ': wing score/rank uses ' . count($wingScores) . ' of 40 squadrons with reported data.';
+        }
+        if (count($categoryRecords) === 10 && in_array($cat['ranking_direction'], ['higher','lower'], true)) {
+            $ordered = array_values($categoryRecords);
             usort($ordered, static function($a,$b) use($cat) {
                 $cmp = (float)$a['category_score'] <=> (float)$b['category_score'];
                 if (abs($cmp) < 0.0000001) return (int)$a['squadron_id'] <=> (int)$b['squadron_id'];
                 return $cat['ranking_direction'] === 'higher' ? -$cmp : $cmp;
             });
             $tie = false;
-            for ($i=1; $i<count($ordered); $i++) if (abs((float)$ordered[$i-1]['category_score']-(float)$ordered[$i]['category_score'])<0.0000001) {$tie=true;break;}
+            for ($i=1; $i<count($ordered); $i++) {
+                if (abs((float)$ordered[$i-1]['category_score']-(float)$ordered[$i]['category_score'])<0.0000001) {$tie=true;break;}
+            }
             if ($tie) {
-                $warnings[] = $cat['display_name'] . ': tied pooled averages; ranks left blank for manual resolution.';
-                // A pooled tie invalidates inherited ranks too. Mark this
-                // explicitly so applying the import clears stale ranks instead
-                // of treating null as "keep the previous value".
-                foreach ($records[$categoryId] as &$record) $record['clear_rank'] = true;
+                $warnings[] = $cat['display_name'] . ': tied pooled averages among Group 1 squadrons; Group 1 ranks left blank for manual resolution.';
+                foreach ($categoryRecords as &$record) $record['clear_rank'] = true;
                 unset($record);
-            } else foreach ($ordered as $i=>$row) $records[$categoryId][$row['squadron_id']]['category_rank'] = $i+1;
-        } elseif (count($records[$categoryId]) !== 10) $warnings[] = $cat['display_name'] . ': raw pooled scores found for ' . count($records[$categoryId]) . ' of ten squadrons; ranks not inferred.';
-        else $warnings[] = $cat['display_name'] . ': ranking direction is manual; ranks not inferred.';
+            } else {
+                foreach ($ordered as $i=>$row) $categoryRecords[$row['squadron_id']]['category_rank'] = $i+1;
+            }
+        } elseif (count($categoryRecords) !== 10) {
+            $warnings[] = $cat['display_name'] . ': Group 1 raw scores found for ' . count($categoryRecords) . ' of ten squadrons; Group 1 ranks not inferred.';
+        } else {
+            $warnings[] = $cat['display_name'] . ': Group 1 ranking direction is manual; Group 1 ranks not inferred.';
+        }
+
+        if ($categoryRecords) $records[$categoryId] = $categoryRecords;
     }
-    if (!$identified || !$records) $warnings[] = 'No raw assessment scores mapped to active categories.';
+    if (!$identified || !$records) $warnings[] = 'No raw assessment scores mapped to the selected OPA categories.';
     return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified];
 }
 
@@ -1255,6 +1297,7 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
                     'source_rank' => ($sourceRank !== null && $sourceRank >= 1 && $sourceRank <= 1000 && floor($sourceRank) == $sourceRank) ? (int)$sourceRank : null,
                     'category_rank' => null,
                     'category_score' => $score,
+                    'wing_score' => $score,
                     'source_measurement' => $rawValue !== null ? (string)$rawValue : null,
                 ];
             }
@@ -1327,6 +1370,7 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
             category_score=COALESCE(?,category_score),
             score_source=CASE WHEN ? IS NULL THEN score_source ELSE 'import' END,
             source_rank=CASE WHEN CAST(? AS INTEGER)=1 THEN NULL ELSE COALESCE(?,source_rank) END,
+            wing_score=COALESCE(?,wing_score),
             source_measurement=COALESCE(?,source_measurement),
             entry_source='import', validation_note=?, updated_at=?
             WHERE draft_id=? AND category_id=? AND squadron_id=?");
@@ -1344,8 +1388,8 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
                     $clearRank, $record['category_rank'], $record['category_rank'],
                     $clearRank, $record['category_rank'],
                     $record['category_score'], $record['category_score'],
-                    $clearRank, $record['source_rank'], $record['source_measurement'],
-                    '', $now, $draftId, (int)$categoryId, (int)$squadronId,
+                    $clearRank, $record['source_rank'], $record['wing_score'] ?? $record['category_score'] ?? null,
+                    $record['source_measurement'], '', $now, $draftId, (int)$categoryId, (int)$squadronId,
                 ]);
                 $recordCount++;
             }
@@ -1394,6 +1438,94 @@ function opaGetPublicationEditData(PDO $db, int $publicationId): ?array {
         $categories[$key]['rows'][(int)$row['squadron_id']] = $row;
     }
     return ['publication' => $publication, 'categories' => array_values($categories)];
+}
+
+
+/**
+ * Apply wing-only Excel results to one historical publication. OPA category
+ * ranks, scores, points, publication date, and later snapshots are untouched.
+ * The import itself is immutable-snapshot audited with before/after values.
+ */
+function opaApplyHistoricalWingImport(PDO $db, int $publicationId, array $preview, string $fileName, string $fileHash, string $reason, string $username): int {
+    $reason = trim($reason);
+    $reasonLength = function_exists('mb_strlen') ? mb_strlen($reason, 'UTF-8') : strlen($reason);
+    if ($reasonLength < 3 || $reasonLength > 240) throw new RuntimeException('Enter an import reason between 3 and 240 characters.');
+    $publicationStmt = $db->prepare('SELECT id FROM scoring_publications WHERE id=?');
+    $publicationStmt->execute([$publicationId]);
+    if (!$publicationStmt->fetchColumn()) throw new RuntimeException('The selected historical publication no longer exists.');
+
+    $categoryById = [];
+    foreach (opaGetCategories($db, false) as $category) $categoryById[(int)$category['id']] = $category;
+    $existingStmt = $db->prepare('SELECT id,category_key,squadron_id,source_rank,wing_score FROM scoring_publication_scores WHERE publication_id=?');
+    $existingStmt->execute([$publicationId]);
+    $existing = [];
+    foreach ($existingStmt->fetchAll(PDO::FETCH_ASSOC) as $row) $existing[$row['category_key']][(int)$row['squadron_id']] = $row;
+
+    $updates = [];
+    $categoryNames = [];
+    foreach (($preview['records'] ?? []) as $categoryId => $squadronRecords) {
+        $category = $categoryById[(int)$categoryId] ?? null;
+        if (!$category) continue;
+        $key = (string)$category['category_key'];
+        if (!isset($existing[$key])) continue;
+        foreach ($squadronRecords as $squadronId => $record) {
+            $sid = (int)$squadronId;
+            if ($sid < 1 || $sid > 10 || !isset($existing[$key][$sid])) continue;
+            $wingScore = $record['wing_score'] ?? $record['category_score'] ?? null;
+            $sourceRank = $record['source_rank'] ?? null;
+            if ($wingScore === null || !is_numeric($wingScore) || !is_finite((float)$wingScore) || (float)$wingScore < 0 || (float)$wingScore > 100) continue;
+            if ($sourceRank !== null && (!is_numeric($sourceRank) || (int)$sourceRank < 1 || (int)$sourceRank > 40 || floor((float)$sourceRank) != (float)$sourceRank)) {
+                throw new RuntimeException($category['display_name'] . ': invalid wing rank for Squadron ' . $sid . '.');
+            }
+            $row = $existing[$key][$sid];
+            $updates[] = [
+                'id' => (int)$row['id'],
+                'category_key' => $key,
+                'category_name' => (string)$category['display_name'],
+                'squadron_id' => $sid,
+                'before' => ['source_rank' => $row['source_rank'] !== null ? (int)$row['source_rank'] : null, 'wing_score' => $row['wing_score'] !== null ? (float)$row['wing_score'] : null],
+                'source_rank' => $sourceRank !== null ? (int)$sourceRank : null,
+                'wing_score' => (float)$wingScore,
+            ];
+            $categoryNames[$key] = (string)$category['display_name'];
+        }
+    }
+    if (!$updates) throw new RuntimeException('The workbook did not contain any wing scores matching this publication. Verify that the selected period includes the imported categories.');
+
+    $db->beginTransaction();
+    try {
+        $before = [];
+        $after = [];
+        opaDisablePublicationImmutability($db);
+        $update = $db->prepare('UPDATE scoring_publication_scores SET source_rank=?,wing_score=? WHERE id=?');
+        foreach ($updates as $item) {
+            $before[] = ['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id']] + $item['before'];
+            $after[] = ['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id'],'source_rank'=>$item['source_rank'],'wing_score'=>$item['wing_score']];
+            $update->execute([$item['source_rank'], $item['wing_score'], $item['id']]);
+        }
+        opaEnablePublicationImmutability($db);
+
+        $audit = $db->prepare('INSERT INTO scoring_publication_imports
+            (publication_id,file_name,file_sha256,records_processed,categories_json,reason,imported_by,imported_at,before_json,after_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?)');
+        $audit->execute([
+            $publicationId, basename($fileName), $fileHash, count($updates),
+            json_encode(array_values($categoryNames), JSON_THROW_ON_ERROR), $reason, $username, opaNow(),
+            json_encode($before, JSON_THROW_ON_ERROR), json_encode($after, JSON_THROW_ON_ERROR),
+        ]);
+        $db->commit();
+        return count($updates);
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
+
+/** Return the import audit trail for one historical publication. */
+function opaGetPublicationImportHistory(PDO $db, int $publicationId): array {
+    $stmt = $db->prepare('SELECT * FROM scoring_publication_imports WHERE publication_id=? ORDER BY id DESC');
+    $stmt->execute([$publicationId]);
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
 /** Return the administrator audit trail, including corrections to deleted publications. */

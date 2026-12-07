@@ -21,6 +21,49 @@ function publicationEditH($value): string {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $action = (string)($_POST['action'] ?? '');
+        if ($action === 'preview_historical_wing_import') {
+            if ($publicationId < 1) throw new RuntimeException('Select a valid historical publication before uploading a workbook.');
+            unset($_SESSION['opa_historical_wing_import']);
+            if (!isset($_FILES['workbook']) || ($_FILES['workbook']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                throw new RuntimeException('Choose a valid .xlsx workbook to inspect.');
+            }
+            $file = $_FILES['workbook'];
+            if (($file['size'] ?? 0) > 10 * 1024 * 1024) throw new RuntimeException('The workbook must be 10 MB or smaller.');
+            if (!is_uploaded_file($file['tmp_name']) || strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION)) !== 'xlsx') {
+                throw new RuntimeException('Only valid .xlsx workbooks are supported. Legacy .xls files must be saved as .xlsx first.');
+            }
+            $sheets = opaReadXlsxWorkbook($file['tmp_name']);
+            $preview = opaBuildPooledAverageImportPreview($sheets, opaGetCategories($db, false), true);
+            if (empty($preview['records'])) {
+                throw new RuntimeException(implode(' ', $preview['warnings']) ?: 'No historical wing score records were found in this workbook.');
+            }
+            $_SESSION['opa_historical_wing_import'] = [
+                'publication_id' => $publicationId,
+                'file_name' => basename((string)$file['name']),
+                'file_hash' => hash_file('sha256', $file['tmp_name']),
+                'preview' => $preview,
+            ];
+            header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '#historical-wing-import');
+            exit;
+        }
+        if ($action === 'apply_historical_wing_import') {
+            $pending = $_SESSION['opa_historical_wing_import'] ?? null;
+            if (!$pending || (int)$pending['publication_id'] !== $publicationId) {
+                throw new RuntimeException('The historical import preview expired. Upload the workbook again.');
+            }
+            $processed = opaApplyHistoricalWingImport(
+                $db,
+                $publicationId,
+                $pending['preview'],
+                $pending['file_name'],
+                $pending['file_hash'],
+                (string)($_POST['import_reason'] ?? ''),
+                (string)($_SESSION['username'] ?? 'admin')
+            );
+            unset($_SESSION['opa_historical_wing_import']);
+            header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '&wing_imported=' . $processed . '#historical-wing-import');
+            exit;
+        }
         if ($action === 'save_publication') {
             opaCorrectPublication(
                 $db,
@@ -55,6 +98,13 @@ $correctionsStmt->execute([$publicationId]);
 $correctionHistory = $correctionsStmt->fetchAll(PDO::FETCH_ASSOC);
 $publication = $data['publication'] ?? null;
 $categories = $data['categories'] ?? [];
+$allImportCategories = opaGetCategories($db, false);
+$importCategoryNames = [];
+foreach ($allImportCategories as $importCategory) $importCategoryNames[(int)$importCategory['id']] = (string)$importCategory['display_name'];
+$pendingWingImport = $_SESSION['opa_historical_wing_import'] ?? null;
+if ($pendingWingImport && (int)$pendingWingImport['publication_id'] !== $publicationId) $pendingWingImport = null;
+$importHistory = $publication ? opaGetPublicationImportHistory($db, $publicationId) : []; 
+if (isset($_GET['wing_imported'])) $success = 'Restored wing scores and rankings for ' . (int)$_GET['wing_imported'] . ' historical category/squadron records.';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -118,6 +168,7 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
 </div></header>
 <main class="pub-main">
     <?php if ($error !== ''): ?><div class="pub-error"><?php echo publicationEditH($error); ?></div><?php endif; ?>
+    <?php if ($success !== ''): ?><div class="pub-card" style="border-top-color:#2b7a43;color:#195b2b"><?php echo publicationEditH($success); ?></div><?php endif; ?>
 
     <?php if (!$publication): ?>
         <section class="pub-card">
@@ -140,6 +191,65 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
         <div class="pub-warning">
             <strong>OPA calculation:</strong> OPA = (SAMI percentage score × 0.25) + (AMI percentage score × 0.25) + (PAI percentage score × 0.05) + (Commissioning Education percentage score × 0.75) + (Knowledge Testing percentage score × 0.75). Each percentage score is multiplied by its configured Military weight; weighted contributions are summed. The displayed OPA is a score, not a percentage. <strong>Correction impact:</strong> Saving changes this historical publication in place. OPA scores, overall ranks, category points, and period-to-period movement are recalculated for this publication and every later publication. The public leaderboard changes too when the latest publication is corrected.
         </div>
+        <section class="pub-card" id="historical-wing-import">
+            <h2>Restore historical wing scores and rankings</h2>
+            <p class="pub-muted">Upload the Excel export for this publication period. The scraper calculates each category's average score for every squadron in the CS01–CS40 wing pool, then writes the wing score and wing-wide rank for CS01–CS10 to this publication. This operation does not change Group 1 category ranks, OPA scores, publication dates, or later publications.</p>
+            <form method="post" enctype="multipart/form-data" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-wing-import">
+                <input type="hidden" name="action" value="preview_historical_wing_import">
+                <label class="pub-field">Historical Excel workbook (.xlsx)
+                    <input type="file" name="workbook" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+                </label>
+                <button class="pub-btn secondary" type="submit">Preview Historical Wing Import</button>
+            </form>
+
+            <?php if ($pendingWingImport): ?>
+                <div class="pub-warning" style="margin-top:14px">
+                    <strong>Preview:</strong> <?php echo publicationEditH($pendingWingImport['file_name']); ?>
+                    <p><?php
+                        $previewRecordCount = 0;
+                        foreach (($pendingWingImport['preview']['records'] ?? []) as $previewRows) $previewRecordCount += count($previewRows);
+                        echo (int)$previewRecordCount . ' Group 1 category/squadron wing-score records found. Only matching records already present in this publication will be updated.';
+                    ?></p>
+                    <p><strong>Categories:</strong>
+                        <?php
+                            $names = [];
+                            foreach (array_keys($pendingWingImport['preview']['records'] ?? []) as $categoryId) $names[] = $importCategoryNames[(int)$categoryId] ?? ('Category ' . (int)$categoryId);
+                            echo publicationEditH(implode(', ', array_values(array_unique($names))));
+                        ?>
+                    </p>
+                </div>
+                <div class="pub-table-wrap">
+                    <table class="pub-table">
+                        <thead><tr><th>Category</th><th>Squadron</th><th>Wing Score</th><th>Wing Rank</th></tr></thead>
+                        <tbody>
+                        <?php foreach (($pendingWingImport['preview']['records'] ?? []) as $categoryId => $previewRows): ?>
+                            <?php foreach ($previewRows as $previewRow): ?>
+                                <tr>
+                                    <td><?php echo publicationEditH($importCategoryNames[(int)$categoryId] ?? ('Category ' . (int)$categoryId)); ?></td>
+                                    <td><?php echo (int)$previewRow['squadron_id']; ?></td>
+                                    <td><?php $wingScore = $previewRow['wing_score'] ?? $previewRow['category_score'] ?? null; echo $wingScore === null ? '—' : number_format((float)$wingScore, 2) . '%'; ?></td>
+                                    <td><?php echo ($previewRow['source_rank'] ?? null) === null ? '—' : '#' . (int)$previewRow['source_rank']; ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <?php if (!empty($pendingWingImport['preview']['warnings'])): ?>
+                    <strong>Validation notes</strong>
+                    <ul><?php foreach ($pendingWingImport['preview']['warnings'] as $warning): ?><li><?php echo publicationEditH($warning); ?></li><?php endforeach; ?></ul>
+                <?php endif; ?>
+                <form method="post" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-wing-import"
+                    onsubmit="return confirm('Apply these wing scores and ranks only to this historical publication? Existing OPA category scores and ranks will remain unchanged.');">
+                    <input type="hidden" name="action" value="apply_historical_wing_import">
+                    <label class="pub-field">Required audit reason
+                        <textarea name="import_reason" maxlength="240" rows="2" required placeholder="Identify the historical reporting period and why the wing data is being restored."></textarea>
+                    </label>
+                    <button class="pub-btn" type="submit">Apply Wing Scores to This Publication</button>
+                </form>
+            <?php endif; ?>
+        </section>
+
 
         <form method="post" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>">
             <input type="hidden" name="action" value="save_publication">
@@ -203,6 +313,19 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
             </form>
         </section>
     <?php endif; ?>
+
+        <?php if ($importHistory): ?>
+        <section class="pub-card">
+            <h2>Historical Excel Import Audit</h2>
+            <?php foreach ($importHistory as $importAudit): ?>
+                <article class="pub-audit-item">
+                    <strong><?php echo publicationEditH($importAudit['imported_at']); ?> · <?php echo publicationEditH($importAudit['imported_by']); ?></strong>
+                    <p><?php echo publicationEditH($importAudit['file_name']); ?> · <?php echo (int)$importAudit['records_processed']; ?> records</p>
+                    <p><?php echo publicationEditH($importAudit['reason']); ?></p>
+                </article>
+            <?php endforeach; ?>
+        </section>
+        <?php endif; ?>
 
     <?php if ($correctionHistory): ?>
     <section class="pub-card">
