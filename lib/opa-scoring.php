@@ -617,6 +617,7 @@ function opaGetPublicationCategoryComparison(PDO $db, int $publicationAId, int $
                 'b' => $valueB,
                 'change' => [
                     'rank_movement' => ($valueA !== null && $valueB !== null) ? $valueA['rank'] - $valueB['rank'] : null,
+                    'wing_rank_movement' => ($valueA !== null && $valueB !== null && $valueA['source_rank'] !== null && $valueB['source_rank'] !== null) ? $valueA['source_rank'] - $valueB['source_rank'] : null,
                     'score' => ($valueA !== null && $valueB !== null) ? $valueB['score'] - $valueA['score'] : null,
                     'points' => ($valueA !== null && $valueB !== null) ? $valueB['points'] - $valueA['points'] : null,
                 ],

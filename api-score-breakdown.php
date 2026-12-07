@@ -68,6 +68,7 @@ $serializePublication = static function (array $publication, array $values): arr
         'source_filename' => $publication['source_filename'],
         'opa' => (float)$values['opa'],
         'overall_rank' => (int)$values['rank'],
+        'wing_rank' => $values['wing_rank'] !== null ? (int)$values['wing_rank'] : null,
     ];
 };
 
@@ -80,6 +81,7 @@ echo json_encode([
     'overall_change' => [
         'opa' => (float)$overall['change']['opa'],
         'rank_movement' => (int)$overall['change']['rank_movement'],
+        'wing_rank_movement' => $overall['change']['wing_rank_movement'],
     ],
     'category_count' => (int)$comparison['category_count'],
     'categories' => $comparison['categories'],
