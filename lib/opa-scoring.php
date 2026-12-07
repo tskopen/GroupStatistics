@@ -1375,13 +1375,12 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
             $rankValues = array_filter(array_column($categoryRecords, 'source_rank'), static fn($v) => $v !== null);
 
             if (count($rankValues) === 10 && $hasAllTen) {
-                $counts = array_count_values($rankValues);
-                if (max($counts) > 1) {
-                    $warnings[] = $category['display_name'] . ': tied source rankings were found among Squadrons 1–10. Percentage scores were imported, but Group 1 ranks were left blank for manual review.';
-                } else {
-                    $ordered = array_values($categoryRecords);
-                    usort($ordered, static fn($a, $b) => $a['source_rank'] <=> $b['source_rank']);
-                    foreach ($ordered as $index => $record) $categoryRecords[$record['squadron_id']]['category_rank'] = $index + 1;
+                // Preserve source competition ranks exactly, including ties (e.g. 1, 1, 3).
+                foreach ($categoryRecords as $record) {
+                    $categoryRecords[$record['squadron_id']]['category_rank'] = (int)$record['source_rank'];
+                }
+                if (count(array_unique($rankValues)) < 10) {
+                    $warnings[] = $category['display_name'] . ': tied source rankings were imported as competition ranks; equal ranks receive equal category points.';
                 }
             } elseif ($hasAllTen && in_array($category['ranking_direction'], ['higher', 'lower'], true)) {
                 $basisKey = 'category_score';
@@ -1390,16 +1389,20 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
                 if (count($numericValues) === 10) {
                     $normalized = array_map(static fn($v) => (string)(float)$v, $numericValues);
                     $counts = array_count_values($normalized);
-                    if (max($counts) > 1) {
-                        $warnings[] = $category['display_name'] . ': tied performance values were found among Squadrons 1–10. Group 1 ranks were left blank for manual review.';
-                    } else {
-                        $ordered = array_values($categoryRecords);
-                        usort($ordered, static function ($a, $b) use ($category, $basisKey) {
-                            $comparison = (float)$a[$basisKey] <=> (float)$b[$basisKey];
-                            return $category['ranking_direction'] === 'higher' ? -$comparison : $comparison;
-                        });
-                        foreach ($ordered as $index => $record) $categoryRecords[$record['squadron_id']]['category_rank'] = $index + 1;
+                    $ordered = array_values($categoryRecords);
+                    usort($ordered, static function ($a, $b) use ($category, $basisKey) {
+                        $comparison = (float)$a[$basisKey] <=> (float)$b[$basisKey];
+                        if (abs($comparison) < 0.0000001) return (int)$a['squadron_id'] <=> (int)$b['squadron_id'];
+                        return $category['ranking_direction'] === 'higher' ? -$comparison : $comparison;
+                    });
+                    $competitionRank = 0; $previousValue = null;
+                    foreach ($ordered as $index => $record) {
+                        $value = (float)$record[$basisKey];
+                        if ($previousValue === null || abs($value - $previousValue) >= 0.0000001) $competitionRank = $index + 1;
+                        $categoryRecords[$record['squadron_id']]['category_rank'] = $competitionRank;
+                        $previousValue = $value;
                     }
+                    if (count($counts) < 10) $warnings[] = $category['display_name'] . ': tied performance values were imported with competition ranks; equal ranks receive equal category points.';
                 } else {
                     $warnings[] = $category['display_name'] . ': performance measurements were incomplete or non-numeric, so ranks were not inferred.';
                 }
