@@ -1551,7 +1551,7 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
     if($length<3||$length>240)throw new RuntimeException('Enter an import reason between 3 and 240 characters.');
     $validation=opaValidateHistoricalPublicationImport($db,$publicationId,$preview);
     if($validation['errors'])throw new RuntimeException(implode("\n",$validation['errors']));
-    $stmt=$db->prepare('SELECT id,category_key,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement,wing_score FROM scoring_publication_scores WHERE publication_id=?');
+    $stmt=$db->prepare('SELECT id,category_key,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement FROM scoring_publication_scores WHERE publication_id=?');
     $stmt->execute([$publicationId]);$existing=[];
     foreach($stmt->fetchAll(PDO::FETCH_ASSOC) as $row)$existing[$row['category_key']][(int)$row['squadron_id']]=$row;
     $updates=[];$names=[];
@@ -1566,12 +1566,9 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
             // Category-level wing rank is calculated from the wing performance
             // pool when available; retain the previous value on a partial export.
             $wingRank=array_key_exists('source_rank',$record)&&$record['source_rank']!==null?$record['source_rank']:$old['source_rank'];
-            $wingScores=$preview['wing_scores'][(int)$categoryId]??[];
-            $wingScore=$wingScores[$sid]??$wingScores[(string)$sid]??$old['wing_score'];
             $updates[]=['id'=>(int)$old['id'],'category_key'=>$key,'squadron_id'=>$sid,
-                'before'=>['category_rank'=>(int)$old['category_rank'],'category_score'=>(float)$old['category_score'],'category_points'=>(float)$old['category_points'],'source_rank'=>$old['source_rank']!==null?(int)$old['source_rank']:null,'source_measurement'=>$old['source_measurement'],'wing_score'=>$old['wing_score']!==null?(float)$old['wing_score']:null],
+                'before'=>['category_rank'=>(int)$old['category_rank'],'category_score'=>(float)$old['category_score'],'category_points'=>(float)$old['category_points'],'source_rank'=>$old['source_rank']!==null?(int)$old['source_rank']:null,'source_measurement'=>$old['source_measurement']],
                 'rank'=>(int)$rank,'score'=>(float)$score,'points'=>11-(int)$rank,'wing_rank'=>$wingRank!==null?(int)$wingRank:null,
-                'wing_score'=>$wingScore!==null?(float)$wingScore:null,
                 'measurement'=>$record['source_measurement']??$old['source_measurement']];
             $names[$key]=(string)$category['display_name'];
         }
@@ -1580,11 +1577,11 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
     $db->beginTransaction();
     try{
         $before=[];$after=[];opaDisablePublicationImmutability($db);
-        $update=$db->prepare('UPDATE scoring_publication_scores SET category_rank=?,category_score=?,category_points=?,source_rank=?,source_measurement=?,wing_score=? WHERE id=?');
+        $update=$db->prepare('UPDATE scoring_publication_scores SET category_rank=?,category_score=?,category_points=?,source_rank=?,source_measurement=? WHERE id=?');
         foreach($updates as $item){
             $before[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id']]+$item['before'];
-            $after[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id'],'category_rank'=>$item['rank'],'category_score'=>$item['score'],'category_points'=>$item['points'],'source_rank'=>$item['wing_rank'],'source_measurement'=>$item['measurement'],'wing_score'=>$item['wing_score']];
-            $update->execute([$item['rank'],$item['score'],$item['points'],$item['wing_rank'],$item['measurement'],$item['wing_score'],$item['id']]);
+            $after[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id'],'category_rank'=>$item['rank'],'category_score'=>$item['score'],'category_points'=>$item['points'],'source_rank'=>$item['wing_rank'],'source_measurement'=>$item['measurement']];
+            $update->execute([$item['rank'],$item['score'],$item['points'],$item['wing_rank'],$item['measurement'],$item['id']]);
         }
         // Merge the imported 40-squadron category averages with previously stored
         // averages. This lets a later workbook update only SAMI/AMI/etc. while
