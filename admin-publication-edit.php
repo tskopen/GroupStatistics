@@ -58,7 +58,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pending['file_name'],
                 $pending['file_hash'],
                 (string)($_POST['import_reason'] ?? ''),
-                (string)($_SESSION['username'] ?? 'admin')
+                (string)($_SESSION['username'] ?? 'admin'),
+                $pending['source_sheets'] ?? []
             );
             unset($_SESSION['opa_historical_reimport']);
             header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '&reimported=' . $processed . '#historical-reimport');
@@ -272,7 +273,7 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
             <details class="pub-category" open>
                 <summary><?php echo publicationEditH($category['category_name']); ?></summary>
                 <div class="pub-category-content">
-                    <div class="pub-muted">Ranks must be unique from 1–10. Percentage scores must be between 0 and 100.</div>
+                    <div class="pub-muted">Ranks must be between 1–10. Equal percentage scores may share a competition rank (for example 1, 1, 3). Percentage scores must be between 0 and 100.</div>
                     <div class="pub-table-wrap">
                         <table class="pub-table">
                             <thead><tr><th>Squadron</th><th>Category Rank</th><th>Percentage Score</th><th>Category Points</th></tr></thead>
