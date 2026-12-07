@@ -1764,7 +1764,7 @@ function opaRecalculatePublicationSnapshots(PDO $db): void {
             if (!isset($rankBySquadron[$sid])) {
                 throw new RuntimeException('Publication #' . $publicationId . ' is missing an overall result for Squadron ' . $sid . '.');
             }
-            $opa = (float)$scoresBySquadron[$sid]['weighted_total'];
+            $opa = (float)$scoresBySquadron[$sid]['score_total'] / 5;
             $previous = $previousSquadronRows[$sid] ?? null;
             $updateSquadron->execute([
                 $opa,
