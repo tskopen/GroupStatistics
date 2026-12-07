@@ -50,6 +50,7 @@ foreach ($rankingRows as $row) {
         'squadron' => $squadron,
         'opa' => $row['opa'],
         'rank' => (int)$row['rank'],
+        'wing_rank' => $row['wing_rank'] !== null ? (int)$row['wing_rank'] : null,
     ];
 }
 
@@ -353,10 +354,11 @@ if ($challengeAwards) {
     <p class="breakdown-explanation">Overall percentage = the arithmetic average of the five scored category averages (SAMI, AMI, PAI, Commissioning Education, and Knowledge Testing). Group rank compares this percentage across CS01–CS10; wing rank compares the same percentage across CS01–CS40. Percent changes are shown in percentage points (pp).</p>
     <table class="rankings-table" id="rankings-table">
         <tr>
-            <th>Rank</th>
+            <th>Group 1 Rank</th>
             <th>Squadron</th>
-            <th>Overall OPA</th>
-            <th>OPA Change</th>
+            <th>Overall %</th>
+            <th>Wing Rank</th>
+            <th>Overall % Change</th>
             <th>Details</th>
         </tr>
         <?php $rank = 1; foreach ($ranked as $entry): $s = $entry['squadron']; ?>
@@ -371,16 +373,17 @@ if ($challengeAwards) {
                 <?php echo htmlspecialchars($s['name']); ?>
             </td>
             <td class="opa-value-cell">
-                <strong><?php echo number_format((float)$entry['opa'], 2); ?></strong>
-                <div class="opa-history" data-opa-history="<?php echo htmlspecialchars((string) $s['id']); ?>" aria-label="Recent OPA history"></div>
+                <strong><?php echo number_format((float)$entry['opa'], 2); ?>%</strong>
+                <div class="opa-history" data-opa-history="<?php echo htmlspecialchars((string) $s['id']); ?>" aria-label="Recent overall percentage history"></div>
             </td>
+            <td><?php echo ($entry['wing_rank'] ?? null) === null ? '—' : '#' . (int)$entry['wing_rank']; ?></td>
             <td class="movement-cell" data-squadron-id="<?php echo htmlspecialchars((string) $s['id']); ?>">—</td>
             <td>
                 <button type="button" class="details-btn" data-squadron-id="<?php echo htmlspecialchars((string) $s['id']); ?>" data-squadron-name="<?php echo htmlspecialchars($s['name']); ?>">Details</button>
             </td>
         </tr>
         <?php $rank++; endforeach; ?>
-        <?php if (!$ranked): ?><tr><td colspan="5" style="text-align:center;padding:22px;color:#667085;">Official OPA scores have not been published yet.</td></tr><?php endif; ?>
+        <?php if (!$ranked): ?><tr><td colspan="6" style="text-align:center;padding:22px;color:#667085;">Official overall percentages have not been published yet.</td></tr><?php endif; ?>
     </table>
 
     <!-- Score breakdown modal -->
