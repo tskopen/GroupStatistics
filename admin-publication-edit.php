@@ -193,14 +193,14 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
             <strong>Overall percentage:</strong> The five scored category averages (SAMI, AMI, PAI, Commissioning Education, and Knowledge Testing) are added and divided by five. The Group 1 overall rank is based on that percentage across CS01–CS10; the wing rank uses the same percentage across CS01–CS40. <strong>Correction impact:</strong> Reimporting a workbook replaces the imported category averages and rankings for that publication, then recalculates its overall percentage, Group 1 rank, and subsequent percentage/rank movement.
         </div>
         <section class="pub-card" id="historical-reimport">
-            <h2>Full historical Excel reimport</h2>
-            <p class="pub-muted">Upload the source workbook for this publication period. The importer recalculates category averages for CS01–CS40, Group 1 category ranks, each category's wing rank, and each squadron's overall wing rank. It replaces the publication's imported averages and recalculates the overall percentage, Group 1 standings, and later publication movement. All five scored categories must include complete data for all 40 squadrons; incomplete workbooks are rejected without changing the publication.</p>
+            <h2>Historical Excel import / update</h2>
+            <p class="pub-muted">Upload a workbook containing any categories you want to update. Categories omitted from the workbook are preserved. For each included category, the importer updates available CS01–CS40 averages and recalculates category wing ranks. Overall wing rank is recalculated from the stored averages across all five scored categories once all forty squadrons have complete data; otherwise the existing rank is retained.</p>
             <form method="post" enctype="multipart/form-data" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-reimport">
                 <input type="hidden" name="action" value="preview_historical_reimport">
                 <label class="pub-field">Historical Excel workbook (.xlsx)
                     <input type="file" name="workbook" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
                 </label>
-                <button class="pub-btn secondary" type="submit">Preview Full Reimport</button>
+                <button class="pub-btn secondary" type="submit">Preview Category Update</button>
             </form>
 
             <?php if ($pendingReimport): ?>
@@ -209,7 +209,7 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
                     <p><?php
                         $previewRecordCount = 0;
                         foreach (($pendingReimport['preview']['records'] ?? []) as $previewRows) $previewRecordCount += count($previewRows);
-                        echo (int)$previewRecordCount . ' Group 1 category/squadron records found. The full scored-category averages and rankings will be replaced.';
+                        echo (int)$previewRecordCount . ' Group 1 category/squadron records found. Only the categories listed below will be updated; omitted categories will be preserved.';
                     ?></p>
                     <p><strong>Categories:</strong>
                         <?php
