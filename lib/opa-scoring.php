@@ -221,6 +221,15 @@ function opaValidateDraft(PDO $db, int $draftId): array {
             if ($weighted && $score !== null && $rank !== null) $rankScoreRows[] = ['rank' => $rank, 'score' => $score];
         }
         if ($weighted) {
+            $rankByScore = [];
+            foreach ($rankScoreRows as $rankScore) {
+                $scoreKey = number_format((float)$rankScore['score'], 7, '.', '');
+                if (isset($rankByScore[$scoreKey]) && $rankByScore[$scoreKey] !== (int)$rankScore['rank']) {
+                    $errors[] = $category['display_name'] . ': squadrons with tied percentage scores must share the same competition rank.';
+                    break;
+                }
+                $rankByScore[$scoreKey] = (int)$rankScore['rank'];
+            }
             foreach ($seenRanks as $rankValue => $members) {
                 if (count($members) < 2) continue;
                 $firstScore = $members[0]['score'];
@@ -1554,6 +1563,17 @@ function opaValidateHistoricalPublicationImport(PDO $db,int $publicationId,array
             }
         }
         if(count($seen)<1)$errors[]=$category['display_name'].': no valid Group 1 ranks were supplied.';
+        $rankByScore=[];
+        foreach(range(1,10) as $sid){
+            $row=$rows[$sid]??$rows[(string)$sid]??null;if(!$row)continue;
+            $score=(float)$row['category_score'];$rank=(int)$row['category_rank'];
+            $scoreKey=number_format($score,7,'.','');
+            if(isset($rankByScore[$scoreKey]) && $rankByScore[$scoreKey]!==$rank){
+                $errors[]=$category['display_name'].': squadrons with tied percentage scores must share the same competition rank.';
+                break;
+            }
+            $rankByScore[$scoreKey]=$rank;
+        }
     }
     if(!$records)$errors[]='The workbook did not contain any category averages that match this publication.';
 
