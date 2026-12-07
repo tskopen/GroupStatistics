@@ -721,6 +721,7 @@ if ('serviceWorker' in navigator) {
                 '<div class="breakdown-category-value">OPA weight: <strong>' + numberValue(value.weight, 2) + '</strong></div>' +
                 '<div class="breakdown-category-value">OPA points: <strong>' + numberValue(value.opa_points, 2) + '</strong></div>';
             var source = [];
+            source.push('Wing score: ' + (value.wing_score !== null && value.wing_score !== undefined ? numberValue(value.wing_score, 2) + '%' : 'Not available'));
             source.push('Wing rank: ' + (value.source_rank !== null && value.source_rank !== undefined ? '#' + value.source_rank : 'Not available'));
             if (value.source_measurement !== null && value.source_measurement !== '') source.push('Raw measurement: ' + value.source_measurement);
             if (source.length) html += '<div class="breakdown-category-source">' + source.map(escapeHtml).join('<br>') + '</div>';
