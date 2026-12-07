@@ -1913,10 +1913,10 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
                 if ($score === false || !is_finite((float)$score) || $score < 0 || $score > 100) {
                     throw new RuntimeException($category['category_name'] . ': Squadron ' . $squadronId . ' score must be between 0–100%.');
                 }
-                if (isset($ranks[$rank])) {
-                    throw new RuntimeException($category['category_name'] . ': each squadron must have a unique rank from 1–10.');
+                if (isset($ranks[$rank]) && abs((float)$ranks[$rank] - (float)$score) >= 0.0000001) {
+                    throw new RuntimeException($category['category_name'] . ': duplicate ranks are allowed only for equal percentage scores.');
                 }
-                $ranks[$rank] = true;
+                $ranks[$rank] = (float)$score;
                 if (isset($scoredKeys[$key]) && abs((float)$existing['category_score'] - (float)$score) > 0.0000001) {
                     $overallScoreChanged = true;
                 }
@@ -1932,8 +1932,19 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
                     'category_score' => (float)$score,
                 ];
             }
-            if (count($category['rows']) !== 10 || count($ranks) !== 10) {
-                throw new RuntimeException($category['category_name'] . ': all ten Group 1 squadrons need unique ranks and scores.');
+            if (count($category['rows']) !== 10 || count($ranks) < 1) {
+                throw new RuntimeException($category['category_name'] . ': all ten Group 1 squadrons need valid ranks and scores.');
+            }
+            $rankByScore = [];
+            foreach ($category['rows'] as $squadronId => $existing) {
+                $input = $submitted[$key][$squadronId] ?? [];
+                $rank = (int)($input['rank'] ?? 0);
+                $score = (float)($input['score'] ?? 0);
+                $scoreKey = number_format($score, 7, '.', '');
+                if (isset($rankByScore[$scoreKey]) && $rankByScore[$scoreKey] !== $rank) {
+                    throw new RuntimeException($category['category_name'] . ': squadrons with tied percentage scores must share the same competition rank.');
+                }
+                $rankByScore[$scoreKey] = $rank;
             }
         }
         if (!$updates) throw new RuntimeException('The publication has no editable category records.');
