@@ -413,6 +413,7 @@ function opaH($value): string {
                 </summary>
                 <div class="score-category-content">
                     <div class="score-inline" style="margin-bottom:10px"><button class="score-btn secondary score-recalculate" type="button" data-category-id="<?php echo $categoryId; ?>">Recalculate ranks from percentage scores</button><span class="score-note">Requires all ten scores and a configured higher/lower ranking direction. Ties need manual resolution.</span></div>
+                    <p class="score-note">Wing rank is the squadron’s imported overall standing for this category; Group 1 rank below is the squadron’s rank within this group.</p>
                     <div class="score-table-wrap">
                         <table class="score-table">
                             <thead><tr><th>Squadron</th><th>Group 1 Rank</th><th>Rank Source</th><th>Category Score</th><th>Score Source</th><th>Category Points</th></tr></thead>
@@ -422,7 +423,7 @@ function opaH($value): string {
                                     <td>
                                         <?php if (!empty($squadron['icon_filename'])): ?><img class="score-icon" src="<?php echo opaH(iconUrl($squadron['icon_filename'])); ?>" alt=""><?php endif; ?>
                                         <strong><?php echo $sid; ?> · <?php echo opaH($squadron['name']); ?></strong>
-                                        <?php if (($record['source_rank']??null)!==null): ?><div class="score-source">Source ranking: <?php echo (int)$record['source_rank']; ?></div><?php endif; ?>
+                                        <?php if (($record['source_rank']??null)!==null): ?><div class="score-source">Imported wing rank: #<?php echo (int)$record['source_rank']; ?></div><?php endif; ?>
                                     </td>
                                     <td><input class="score-input category-rank-input" data-category-id="<?php echo $categoryId; ?>" data-squadron-id="<?php echo $sid; ?>" name="scores[<?php echo $categoryId; ?>][<?php echo $sid; ?>][rank]" type="number" min="1" max="10" step="1" value="<?php echo ($record['category_rank']??null)!==null ? (int)$record['category_rank'] : ''; ?>" placeholder="1–10" aria-label="Squadron <?php echo $sid; ?> <?php echo opaH($category['display_name']); ?> rank"></td>
                                     <td><span class="score-tag <?php echo $rankSource==='import'?'import':($rankSource==='modified'?'modified':''); ?>"><?php echo $rankSource==='import'?'Excel import':($rankSource==='modified'?'Modified after import':'Manual'); ?></span></td>
