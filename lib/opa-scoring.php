@@ -1213,13 +1213,14 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
             for ($i=1; $i<count($ordered); $i++) {
                 if (abs((float)$ordered[$i-1]['category_score']-(float)$ordered[$i]['category_score'])<0.0000001) {$tie=true;break;}
             }
-            if ($tie) {
-                $warnings[] = $cat['display_name'] . ': tied pooled averages among Group 1 squadrons; Group 1 ranks left blank for manual resolution.';
-                foreach ($categoryRecords as &$record) $record['clear_rank'] = true;
-                unset($record);
-            } else {
-                foreach ($ordered as $i=>$row) $categoryRecords[$row['squadron_id']]['category_rank'] = $i+1;
+            $competitionRank = 0; $previousScore = null;
+            foreach ($ordered as $i=>$row) {
+                $score = (float)$row['category_score'];
+                if ($previousScore === null || abs($score - $previousScore) >= 0.0000001) $competitionRank = $i + 1;
+                $categoryRecords[$row['squadron_id']]['category_rank'] = $competitionRank;
+                $previousScore = $score;
             }
+            if ($tie) $warnings[] = $cat['display_name'] . ': tied pooled averages were imported with competition ranks; equal ranks receive equal category points.';
         } elseif (count($categoryRecords) !== 10) {
             $warnings[] = $cat['display_name'] . ': Group 1 raw scores found for ' . count($categoryRecords) . ' of ten squadrons; Group 1 ranks not inferred.';
         } else {
