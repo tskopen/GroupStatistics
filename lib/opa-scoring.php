@@ -904,7 +904,7 @@ function opaParseSquadronIdentifier($value): ?int {
     if ($value === '') return null;
     if (preg_match('/^\d{1,2}$/', $value)) return (int)$value;
     // Raw Group 1 exports use CS01-CS10 unit identifiers.
-    if (preg_match('/^CS0*(\\d{1,2})$/i', $value, $match)) return (int)$match[1];
+    if (preg_match('/^CS0*(\\d{1,2})(?:\\b|[\\s_-])/i', $value, $match)) return (int)$match[1];
     if (preg_match('/(?:squadron|sq)\s*#?\s*0*(\d{1,2})\b/i', $value, $match)) return (int)$match[1];
     if (preg_match('/\b0*(\d{1,2})(?:st|nd|rd|th)?\s+(?:squadron|sq)\b/i', $value, $match)) return (int)$match[1];
     return null;
@@ -918,6 +918,15 @@ function opaParseNumericValue($value): ?float {
     $text = preg_replace('/(st|nd|rd|th)$/i', '', $text) ?? $text;
     if (!is_numeric(rtrim($text, '%'))) return null;
     return (float)rtrim($text, '%');
+}
+
+/** Scores representing non-participation are never included in an average. */
+function opaIsExcludedScoreValue($value): bool {
+    if ($value === null) return true;
+    $text = strtoupper(trim((string)$value));
+    if ($text === '' || preg_match('/\\b(EXCUSED|EXEMPT|ABSENT|N\\/A|NA)\\b/', $text)) return true;
+    $numeric = opaParseNumericValue($value);
+    return $numeric === null || abs($numeric) < 0.0000001 || abs($numeric + 500.0) < 0.0000001;
 }
 
 function opaMatchCategory(string $label, array $categories): ?array {
@@ -1211,7 +1220,7 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
     $groupWingRanks=[];
     foreach($overallWing['ranks'] as $sid=>$rank)if((int)$sid<=10)$groupWingRanks[(int)$sid]=(int)$rank;
     if($overallWing['coverage']!==40)$warnings[]='Overall wing ranking requires all 40 squadrons to have averages in all five scored categories; '.$overallWing['coverage'].' of 40 currently qualify.';
-    return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified,'wing_counts'=>$wingCounts,'wing_scores'=>$allCategoryScores,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage']];
+    return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified,'wing_counts'=>$wingCounts,'wing_scores'=>$allCategoryScores,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage'],'scoring_algorithm_version'=>2];
 }
 
 /**
@@ -1403,7 +1412,7 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
     if($overallWing['coverage']!==40)$warnings[]='Overall wing ranking requires all 40 squadrons to have averages in all five scored categories; '.$overallWing['coverage'].' of 40 currently qualify.';
     return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identifiedSheets,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage']];
 }
-function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fileName, string $fileHash, string $username): int {
+function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fileName, string $fileHash, string $username, array $sourceSheets = []): int {
     $records = $preview['records'] ?? [];
     if (!$records) throw new RuntimeException('The workbook did not contain any importable Group 1 records.');
     $db->beginTransaction();
@@ -1439,9 +1448,9 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
             }
         }
         if ($recordCount === 0) throw new RuntimeException('No supported category rows could be applied to this draft.');
-        $insert = $db->prepare('INSERT OR REPLACE INTO scoring_imports(draft_id,file_name,file_sha256,records_processed,categories_json,imported_by,imported_at)
-            VALUES(?,?,?,?,?,?,?)');
-        $insert->execute([$draftId, basename($fileName), $fileHash, $recordCount, json_encode(array_values(array_unique($categoryNames))), $username, $now]);
+        $insert = $db->prepare('INSERT OR REPLACE INTO scoring_imports(draft_id,file_name,file_sha256,records_processed,categories_json,imported_by,imported_at,source_workbook_json,scoring_algorithm_version)
+            VALUES(?,?,?,?,?,?,?,?,?)');
+        $insert->execute([$draftId, basename($fileName), $fileHash, $recordCount, json_encode(array_values(array_unique($categoryNames))), $username, $now, $sourceSheets ? json_encode($sourceSheets, JSON_THROW_ON_ERROR) : null, (int)($preview['scoring_algorithm_version'] ?? 2)]);
         $overallWingRanks = (int)($preview['overall_wing_coverage'] ?? 0) === 40
             && isset($preview['overall_wing_ranks']) && count($preview['overall_wing_ranks']) === 10
             ? json_encode($preview['overall_wing_ranks'], JSON_THROW_ON_ERROR)
@@ -1546,7 +1555,7 @@ function opaValidateHistoricalPublicationImport(PDO $db,int $publicationId,array
  * Full historical reimport: replace workbook averages and category/wing ranks,
  * then recalculate the overall percentage, Group 1 rank, and subsequent deltas.
  */
-function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $preview,string $fileName,string $fileHash,string $reason,string $username):int{
+function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $preview,string $fileName,string $fileHash,string $reason,string $username,array $sourceSheets=[]):int{
     $reason=trim($reason);$length=function_exists('mb_strlen')?mb_strlen($reason,'UTF-8'):strlen($reason);
     if($length<3||$length>240)throw new RuntimeException('Enter an import reason between 3 and 240 characters.');
     $validation=opaValidateHistoricalPublicationImport($db,$publicationId,$preview);
@@ -1612,8 +1621,8 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
         }
         $db->prepare("UPDATE scoring_publications SET data_entry_method='excel',source_filename=?,records_processed=? WHERE id=?")->execute([basename($fileName),count($updates),$publicationId]);
         opaRecalculatePublicationSnapshots($db);opaEnablePublicationImmutability($db);
-        $audit=$db->prepare('INSERT INTO scoring_publication_imports (publication_id,file_name,file_sha256,records_processed,categories_json,reason,imported_by,imported_at,before_json,after_json) VALUES(?,?,?,?,?,?,?,?,?,?)');
-        $audit->execute([$publicationId,basename($fileName),$fileHash,count($updates),json_encode(array_values($names),JSON_THROW_ON_ERROR),$reason,$username,opaNow(),json_encode(['scores'=>$before],JSON_THROW_ON_ERROR),json_encode(['scores'=>$after,'overall_wing_ranks'=>$ranks],JSON_THROW_ON_ERROR)]);
+        $audit=$db->prepare('INSERT INTO scoring_publication_imports (publication_id,file_name,file_sha256,records_processed,categories_json,reason,imported_by,imported_at,before_json,after_json,source_workbook_json,scoring_algorithm_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+        $audit->execute([$publicationId,basename($fileName),$fileHash,count($updates),json_encode(array_values($names),JSON_THROW_ON_ERROR),$reason,$username,opaNow(),json_encode(['scores'=>$before],JSON_THROW_ON_ERROR),json_encode(['scores'=>$after,'overall_wing_ranks'=>$ranks],JSON_THROW_ON_ERROR),$sourceSheets ? json_encode($sourceSheets, JSON_THROW_ON_ERROR) : null, (int)($preview['scoring_algorithm_version'] ?? 2)]);
         $db->commit();return count($updates);
     }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }

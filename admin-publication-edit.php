@@ -41,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'publication_id' => $publicationId,
                 'file_name' => basename((string)$file['name']),
                 'file_hash' => hash_file('sha256', $file['tmp_name']),
-                'preview' => $preview,
+                'preview' => $preview, 'source_sheets' => $sheets,
             ];
             header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '#historical-reimport');
             exit;

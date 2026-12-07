@@ -88,6 +88,15 @@ check((opaMatchCategory('NN AMI Spot Check 1', $categoryRows)['category_key'] ??
     'NN AMI spot-check worksheet names map to AMI');
 check((opaMatchCategory('NMF Marching 1', $categoryRows)['category_key'] ?? null) === 'nmfmarching',
     'NMF Marching worksheet names map to their own category instead of generic Marching');
+check(opaParseSquadronIdentifier('CS03 Bravo Flight Element 1') === 3
+    && opaParseSquadronIdentifier('CS03 Charlie Flight Element 2') === 3
+    && opaParseSquadronIdentifier('CS03 Leadership') === 3,
+    'flight and leadership unit labels normalize to their parent squadron');
+check(opaIsExcludedScoreValue(0) && opaIsExcludedScoreValue('0.00')
+    && opaIsExcludedScoreValue(-500) && opaIsExcludedScoreValue('EXCUSED')
+    && opaIsExcludedScoreValue('Excused room')
+    && !opaIsExcludedScoreValue(97.5),
+    'zero, -500, and excused entries are excluded while valid scores remain eligible');
 
 $makeRawAssessmentSheet = static function (string $name, callable $scoreForSquadron): array {
     $rows = [['row_number' => 1, 'cells' => [0 => 'Unit', 1 => 'Score']]];
