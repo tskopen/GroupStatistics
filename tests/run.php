@@ -146,13 +146,15 @@ $fullWingPreview = opaBuildPooledAverageImportPreview([
 ], $categoryRows);
 $fullWingAmiRows = $fullWingPreview['records'][(int)$categoryByKey['ami']['id']] ?? [];
 check(count($fullWingAmiRows) === 10
-    && abs((float)$fullWingAmiRows[1]['wing_score'] - 49.0) < 0.000001
-    && abs((float)$fullWingAmiRows[10]['wing_score'] - 40.0) < 0.000001
+    && abs((float)$fullWingAmiRows[1]['category_score'] - 49.0) < 0.000001
+    && abs((float)$fullWingAmiRows[10]['category_score'] - 40.0) < 0.000001
     && (int)$fullWingAmiRows[1]['source_rank'] === 31
     && (int)$fullWingAmiRows[10]['source_rank'] === 40
     && (int)$fullWingAmiRows[1]['category_rank'] === 1
-    && (int)$fullWingAmiRows[10]['category_rank'] === 10,
-    'raw workbook scraping calculates per-squadron wing scores and ranks against CS01-CS40 while keeping Group 1 ranks separate');
+    && (int)$fullWingAmiRows[10]['category_rank'] === 10
+    && (int)$fullWingPreview['wing_counts'][(int)$categoryByKey['ami']['id']] === 40
+    && $fullWingPreview['overall_wing_coverage'] === 0,
+    'raw workbook scraping stores one category average, per-category wing rank, and Group 1 rank without creating a duplicate wing score');
 
 $tiedImportDraftId = opaCreateDraft($db, 'test-admin', 'Tied pooled assessment import');
 $tiedRankSeed = $db->prepare('UPDATE scoring_draft_scores SET category_rank=?,category_score=? WHERE draft_id=? AND category_id=? AND squadron_id=?');
@@ -187,26 +189,52 @@ foreach ($categoryRows as $category) {
         $draftUpdate->execute([$sid, 100 - $sid, date('c'), $draftId, (int)$category['id'], $sid]);
     }
 }
-$db->prepare('UPDATE scoring_draft_scores SET wing_score=? WHERE draft_id=? AND category_id=? AND squadron_id=1')->execute([97.25, $draftId, (int)$amiCategory['id']]);
 $draftValidation = opaValidateDraft($db, $draftId);
 check(count($draftValidation['errors']) === 0, 'complete unique 1–10 category rankings and 0–100 scores pass publish validation');
 $draftPreview = opaGetDraftPreview($db, $draftId);
-check($draftPreview[0]['squadron_id'] === 1 && abs($draftPreview[0]['opa'] - 202.95) < 0.000001, 'OPA preview applies the reconstructed Military category weights');
+check($draftPreview[0]['squadron_id'] === 1 && abs($draftPreview[0]['opa'] - 99.0) < 0.000001, 'overall percentage preview averages the five scored category percentages');
 $firstPublication = opaPublishDraft($db, $draftId, 'test-admin');
-$publishedWingStmt = $db->prepare('SELECT wing_score FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=1');
-$publishedWingStmt->execute([$firstPublication['publication_id'], 'ami']);
-check(abs((float)$publishedWingStmt->fetchColumn() - 97.25) < 0.000001, 'publication snapshots retain imported wing score values');
-$historicalWingPreview = ['records' => [(int)$amiCategory['id'] => [1 => ['squadron_id'=>1,'source_rank'=>4,'wing_score'=>96.75]]]];
-$historicalWingCount = opaApplyHistoricalWingImport($db, (int)$firstPublication['publication_id'], $historicalWingPreview, 'historical-ami.xlsx', hash('sha256', 'historical-ami'), 'Restore missing historical wing data', 'test-admin');
-$historicalWingRow = $db->prepare('SELECT category_rank,category_score,category_points,source_rank,wing_score FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=1');
-$historicalWingRow->execute([$firstPublication['publication_id'], 'ami']);
-$restoredWing = $historicalWingRow->fetch(PDO::FETCH_ASSOC);
-$historicalWingAudit = opaGetPublicationImportHistory($db, (int)$firstPublication['publication_id']);
-check($historicalWingCount === 1 && (int)$restoredWing['source_rank'] === 4 && abs((float)$restoredWing['wing_score'] - 96.75) < 0.000001
-    && (int)$restoredWing['category_rank'] === 1 && abs((float)$restoredWing['category_score'] - 99.0) < 0.000001
-    && (float)$restoredWing['category_points'] === 10.0
-    && count($historicalWingAudit) === 1 && $historicalWingAudit[0]['reason'] === 'Restore missing historical wing data',
-    'historical Excel reimport restores wing score/rank with an audit while preserving published OPA values');
+
+// Full five-category, forty-squadron source workbook for historical reimport.
+$coreSheetNames = ['SAMI 1', 'AMI 5', 'PAI 1', 'Commissioning Education 1', 'Knowledge Testing 1'];
+$fullHistoricalSheets = [];
+foreach ($coreSheetNames as $offset => $sheetName) {
+    $fullHistoricalSheets[] = $makeRawWingAssessmentSheet($sheetName, static fn($sid) => 95.0 - $sid + ($offset * 0.1));
+}
+$fullHistoricalPreview = opaBuildPooledAverageImportPreview($fullHistoricalSheets, opaGetCategories($db, false), true);
+$overallRanksCorrect = count($fullHistoricalPreview['overall_wing_ranks']) === 10;
+for ($sid = 1; $sid <= 10; $sid++) {
+    if ((int)($fullHistoricalPreview['overall_wing_ranks'][$sid] ?? 0) !== $sid) $overallRanksCorrect = false;
+}
+check($fullHistoricalPreview['overall_wing_coverage'] === 40 && $overallRanksCorrect,
+    'full workbook computes overall percentage and rank across all forty squadrons from five category averages');
+
+$historicalCount = opaApplyHistoricalPublicationImport(
+    $db,
+    (int)$firstPublication['publication_id'],
+    $fullHistoricalPreview,
+    'historical-full.xlsx',
+    hash('sha256', 'historical-full'),
+    'Replace historical scores from complete workbook',
+    'test-admin'
+);
+$historicalRow = $db->prepare('SELECT category_rank,category_score,category_points,source_rank FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=1');
+$historicalRow->execute([$firstPublication['publication_id'], 'ami']);
+$reimportedAmi = $historicalRow->fetch(PDO::FETCH_ASSOC);
+$overallWingRow = $db->prepare('SELECT opa,overall_rank,wing_rank FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=1');
+$overallWingRow->execute([$firstPublication['publication_id']]);
+$reimportedOverall = $overallWingRow->fetch(PDO::FETCH_ASSOC);
+$historicalAudit = opaGetPublicationImportHistory($db, (int)$firstPublication['publication_id']);
+check($historicalCount >= 50
+    && (int)$reimportedAmi['source_rank'] === 1
+    && (int)$reimportedAmi['category_rank'] === 1
+    && abs((float)$reimportedAmi['category_score'] - 94.1) < 0.000001
+    && (float)$reimportedAmi['category_points'] === 10.0
+    && abs((float)$reimportedOverall['opa'] - 94.2) < 0.000001
+    && (int)$reimportedOverall['overall_rank'] === 1
+    && (int)$reimportedOverall['wing_rank'] === 1
+    && count($historicalAudit) === 1 && $historicalAudit[0]['reason'] === 'Replace historical scores from complete workbook',
+    'historical Excel reimport replaces category averages and ranks, recalculates overall percentage and both standings, and audits the operation');
 $firstBoard = opaGetPublishedLeaderboard($db);
 check(count($firstBoard) === 10 && (int)$firstBoard[0]['squadron_id'] === 1, 'published OPA leaderboard includes only Squadrons 1–10');
 
@@ -221,7 +249,7 @@ $scorePoints = $db->prepare('SELECT category_points FROM scoring_publication_sco
 $scorePoints->execute([$firstPublication['publication_id'], 'ami']);
 check((float)$scorePoints->fetchColumn() === 10.0, 'category points use the 10-to-1 rank scale');
 $breakdown = opaGetSquadronBreakdown($db, 1);
-check($breakdown !== null && count($breakdown['categories']) === 5, 'published squadron breakdown returns weighted Military category ranks and scores');
+check($breakdown !== null && count($breakdown['categories']) === 5, 'published squadron breakdown returns scored category ranks and percentages');
 
 $secondDraft = opaCreateDraft($db, 'test-admin', 'Second OPA test draft');
 foreach ($categoryRows as $category) {
@@ -233,7 +261,7 @@ $secondPublication = opaPublishDraft($db, $secondDraft, 'test-admin');
 $secondBoard = opaGetPublishedLeaderboard($db);
 $squadronOne = null;
 foreach ($secondBoard as $entry) if ((int)$entry['squadron_id'] === 1) $squadronOne = $entry;
-check($squadronOne !== null && (int)$squadronOne['rank_change'] === -9 && abs((float)$squadronOne['opa_change'] + 18.45) < 0.000001, 'publication snapshots capture OPA and overall rank changes');
+check($squadronOne !== null && (int)$squadronOne['rank_change'] === -9 && abs((float)$squadronOne['opa_change'] + 4.2) < 0.000001, 'publication snapshots capture overall percentage and Group 1 rank changes');
 $immutableSnapshot = false;
 try {
     $db->prepare('UPDATE scoring_publications SET published_by=? WHERE id=?')->execute(['changed', $firstPublication['publication_id']]);
@@ -244,10 +272,10 @@ check($immutableSnapshot, 'published scoring snapshot rows are append-only');
 
 $comparison12 = opaGetSquadronPublicationComparison($db, 1, $firstPublication['publication_id'], $secondPublication['publication_id']);
 check($comparison12 !== null && (int)$comparison12['publication_a']['publication_number'] === 1 && (int)$comparison12['publication_b']['publication_number'] === 2, 'OPA comparison accepts explicit P1 versus P2 selections');
-check(abs($comparison12['overall']['change']['opa'] + 18.45) < 0.000001 && (int)$comparison12['overall']['change']['rank_movement'] === -9, 'P1 versus P2 calculates OPA and rank movement directly between selected periods');
+check(abs($comparison12['overall']['change']['opa'] + 4.2) < 0.000001 && (int)$comparison12['overall']['change']['rank_movement'] === -9 && (int)$comparison12['overall']['change']['wing_rank_movement'] === 0, 'P1 versus P2 calculates overall percentage and both rank movements directly between selected periods');
 $amiComparison12 = null;
 foreach ($comparison12['categories'] as $categoryComparison) if ($categoryComparison['key'] === 'ami') $amiComparison12 = $categoryComparison;
-check($amiComparison12 !== null && (int)$amiComparison12['a']['rank'] === 1 && (int)$amiComparison12['b']['rank'] === 10 && abs($amiComparison12['change']['score'] + 9.0) < 0.000001 && abs($amiComparison12['a']['weight'] - 0.25) < 0.000001 && abs($amiComparison12['b']['weight'] - 0.25) < 0.000001 && abs($amiComparison12['change']['opa_points'] + 2.25) < 0.000001, 'category details compare rank, percentage score, configured weight, and weighted OPA points');
+check($amiComparison12 !== null && (int)$amiComparison12['a']['rank'] === 1 && (int)$amiComparison12['b']['rank'] === 10 && abs($amiComparison12['change']['score'] + 4.1) < 0.000001 && (int)$amiComparison12['a']['source_rank'] === 1 && (int)$amiComparison12['b']['source_rank'] === 1 && (int)$amiComparison12['change']['wing_rank_movement'] === 0, 'category details compare one percentage with Group 1 and wing ranks, without weighted OPA points');
 
 $thirdDraft = opaCreateDraft($db, 'test-admin', 'Third OPA test draft');
 foreach ($categoryRows as $category) {
@@ -258,9 +286,9 @@ foreach ($categoryRows as $category) {
 $thirdPublication = opaPublishDraft($db, $thirdDraft, 'test-admin');
 $comparison13 = opaGetSquadronPublicationComparison($db, 1, $firstPublication['publication_id'], $thirdPublication['publication_id']);
 check($comparison13 !== null && (int)$comparison13['publication_a']['publication_number'] === 1 && (int)$comparison13['publication_b']['publication_number'] === 3, 'OPA comparison supports non-adjacent P1 versus P3 selections');
-check(abs($comparison13['overall']['change']['opa'] + 26.65) < 0.000001 && (int)$comparison13['overall']['change']['rank_movement'] === -9, 'P1 versus P3 movement is calculated against P1 rather than P2');
+check(abs($comparison13['overall']['change']['opa'] + 8.2) < 0.000001 && (int)$comparison13['overall']['change']['rank_movement'] === -9 && (int)$comparison13['overall']['change']['wing_rank_movement'] === 0, 'P1 versus P3 movement is calculated against P1 rather than P2');
 $comparisonReverse = opaGetSquadronPublicationComparison($db, 1, $thirdPublication['publication_id'], $firstPublication['publication_id']);
-check($comparisonReverse !== null && abs($comparisonReverse['overall']['change']['opa'] - 26.65) < 0.000001, 'publication comparison direction reverses when the A and B selectors are swapped');
+check($comparisonReverse !== null && abs($comparisonReverse['overall']['change']['opa'] - 8.2) < 0.000001, 'publication comparison direction reverses when the A and B selectors are swapped');
 $allSquadronComparison = opaGetPublicationLeaderboardComparison($db, $firstPublication['publication_id'], $thirdPublication['publication_id']);
 $squadronOneOverallComparison = null;
 foreach ($allSquadronComparison['squadrons'] as $comparisonRow) {
@@ -271,9 +299,10 @@ check($allSquadronComparison['publication_a']['label'] === 'P1'
     && count($allSquadronComparison['squadrons']) === 10,
     'publication history comparison returns every squadron for non-adjacent P1 versus P3 selections');
 check($squadronOneOverallComparison !== null
-    && abs((float)$squadronOneOverallComparison['opa_change'] + 26.65) < 0.000001
-    && (int)$squadronOneOverallComparison['rank_movement'] === -9,
-    'all-squadron comparison calculates cumulative OPA and rank movement directly between selected publications');
+    && abs((float)$squadronOneOverallComparison['opa_change'] + 8.2) < 0.000001
+    && (int)$squadronOneOverallComparison['rank_movement'] === -9
+    && (int)$squadronOneOverallComparison['wing_rank_movement'] === 0,
+    'all-squadron comparison calculates overall percentage and both rank movements between selected publications');
 $categoryComparison13 = opaGetPublicationCategoryComparison($db, $firstPublication['publication_id'], $thirdPublication['publication_id']);
 $amiGroupComparison = null;
 foreach ($categoryComparison13 as $categoryComparison) if ($categoryComparison['key'] === 'ami') $amiGroupComparison = $categoryComparison;
@@ -287,16 +316,17 @@ check(count($categoryComparison13) === count($categoryRows) && $amiGroupComparis
 check($amiSquadronOne !== null
     && (int)$amiSquadronOne['a']['rank'] === 1
     && (int)$amiSquadronOne['b']['rank'] === 10
-    && abs((float)$amiSquadronOne['change']['score'] + 13.0) < 0.000001
+    && abs((float)$amiSquadronOne['change']['score'] + 8.1) < 0.000001
     && (float)$amiSquadronOne['change']['points'] === -9.0
-    && (int)$amiSquadronOne['change']['rank_movement'] === -9,
-    'P1 to P3 category comparison calculates rank, percentage score, and category point deltas directly across the selected periods');
+    && (int)$amiSquadronOne['change']['rank_movement'] === -9
+    && (int)$amiSquadronOne['change']['wing_rank_movement'] === 0,
+    'P1 to P3 category comparison calculates Group 1 and wing rank plus percentage deltas across the selected periods');
 $categoryComparisonReverse = opaGetPublicationCategoryComparison($db, $thirdPublication['publication_id'], $firstPublication['publication_id']);
 $reverseAmi = null;
 foreach ($categoryComparisonReverse as $categoryComparison) if ($categoryComparison['key'] === 'ami') $reverseAmi = $categoryComparison;
 $reverseSquadronOne = $reverseAmi['squadrons'][0] ?? null;
 check($reverseSquadronOne !== null
-    && abs((float)$reverseSquadronOne['change']['score'] - 13.0) < 0.000001
+    && abs((float)$reverseSquadronOne['change']['score'] - 8.1) < 0.000001
     && (float)$reverseSquadronOne['change']['points'] === 9.0,
     'category comparison deltas reverse when publication A and B are swapped');
 
@@ -305,7 +335,7 @@ $squadronOneHistory = $recentOpaHistory[1] ?? [];
 check(count($squadronOneHistory) === 2
     && $squadronOneHistory[0]['label'] === 'P2'
     && $squadronOneHistory[1]['label'] === 'P3'
-    && abs((float)$squadronOneHistory[1]['opa'] - 176.3) < 0.000001,
+    && abs((float)$squadronOneHistory[1]['opa'] - 86.0) < 0.000001,
     'main-board OPA history keeps the latest publications in chronological order with stable P labels');
 
 
@@ -384,22 +414,32 @@ $rankCheck->execute([$rankDraftId, (int)$amiCategory['id']]);
 check((int)$rankCheck->fetchColumn() === 1, 'admin recalculation ranks percentage scores using the configured category direction');
 $provenanceDraftId = opaCreateDraft($db, 'test-admin', 'Field provenance test');
 $provenancePreview = ['records' => [(int)$amiCategory['id'] => [1 => [
-    'category_rank' => 1, 'category_score' => null, 'source_rank' => 14, 'wing_score' => 88.5, 'source_measurement' => null,
+    'category_rank' => 1, 'category_score' => null, 'source_rank' => 14, 'source_measurement' => null,
 ]]]];
 opaApplyImportPreview($db, $provenanceDraftId, $provenancePreview, 'provenance.xlsx', hash('sha256', 'field-provenance-test'), 'test-admin');
 $provenanceStmt = $db->prepare('SELECT rank_source,score_source FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
 $provenanceStmt->execute([$provenanceDraftId, (int)$amiCategory['id']]);
 $provenance = $provenanceStmt->fetch(PDO::FETCH_ASSOC);
-$provenanceWing = $db->prepare('SELECT wing_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
-$provenanceWing->execute([$provenanceDraftId, (int)$amiCategory['id']]);
-check($provenance['rank_source'] === 'import' && $provenance['score_source'] === 'manual' && abs((float)$provenanceWing->fetchColumn() - 88.5) < 0.000001, 'draft imports store wing scores independently from Group 1 category scores and rank provenance');
+$provenanceRank = $db->prepare('SELECT source_rank FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
+$provenanceRank->execute([$provenanceDraftId, (int)$amiCategory['id']]);
+$provenanceWingMap = $db->prepare('SELECT overall_wing_ranks FROM scoring_drafts WHERE id=?');
+$provenanceWingMap->execute([$provenanceDraftId]);
+check($provenance['rank_source'] === 'import' && $provenance['score_source'] === 'manual'
+    && (int)$provenanceRank->fetchColumn() === 14
+    && $provenanceWingMap->fetchColumn() === '{}',
+    'draft imports store one wing rank and clear inherited overall wing rank when a full wing dataset is absent');
 
 
 
-$wingSchemaColumns = $db->query('PRAGMA table_info(scoring_publication_scores)')->fetchAll(PDO::FETCH_COLUMN, 1);
-check(in_array('wing_score', $wingSchemaColumns, true)
+$wingSchemaColumns = $db->query('PRAGMA table_info(scoring_publication_squadrons)')->fetchAll(PDO::FETCH_COLUMN, 1);
+$draftSchemaColumns = $db->query('PRAGMA table_info(scoring_drafts)')->fetchAll(PDO::FETCH_COLUMN, 1);
+$draftScoreSchemaColumns = $db->query('PRAGMA table_info(scoring_draft_scores)')->fetchAll(PDO::FETCH_COLUMN, 1);
+check(in_array('wing_rank', $wingSchemaColumns, true)
+    && in_array('overall_wing_ranks', $draftSchemaColumns, true)
+    && !in_array('wing_score', $draftScoreSchemaColumns, true)
+    && !in_array('wing_score', $wingSchemaColumns, true)
     && (bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scoring_publication_imports'")->fetchColumn(),
-    'wing score persistence and historical import audit migration are installed');
+    'overall wing rank storage replaces duplicate wing-score columns and preserves full-reimport audit');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='squadrons'")->fetchColumn(),'core schema migration creates squadrons');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_subscriptions'")->fetchColumn(),'notification migration creates subscription table');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_announcements'")->fetchColumn(),'announcement migration creates separate announcements table');
@@ -650,6 +690,24 @@ if (class_exists('ZipArchive') && function_exists('simplexml_load_string')) {
 $firstPublicationId = (int)$firstPublication['publication_id'];
 $secondPublicationId = (int)$secondPublication['publication_id'];
 $thirdPublicationId = (int)$thirdPublication['publication_id'];
+
+// Reimport an older publication after later publications exist; their stored
+// previous percentage baselines and Group 1 movement must be rebuilt.
+$laterHistoricalSheets = [];
+foreach ($coreSheetNames as $offset => $sheetName) {
+    $laterHistoricalSheets[] = $makeRawWingAssessmentSheet($sheetName, static fn($sid) => 93.0 - $sid + ($offset * 0.1));
+}
+$laterHistoricalPreview = opaBuildPooledAverageImportPreview($laterHistoricalSheets, opaGetCategories($db, false), true);
+opaApplyHistoricalPublicationImport($db, $firstPublicationId, $laterHistoricalPreview, 'historical-full-correction.xlsx', hash('sha256', 'historical-full-correction'), 'Update historical workbook data', 'test-admin');
+$updatedFirstOpaStmt = $db->prepare('SELECT opa FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=1');
+$updatedFirstOpaStmt->execute([$firstPublicationId]);
+$updatedFirstOpa = (float)$updatedFirstOpaStmt->fetchColumn();
+$updatedSecondPreviousStmt = $db->prepare('SELECT previous_opa FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=1');
+$updatedSecondPreviousStmt->execute([$secondPublicationId]);
+$updatedSecondPrevious = (float)$updatedSecondPreviousStmt->fetchColumn();
+check(abs($updatedFirstOpa - 92.2) < 0.000001 && abs($updatedSecondPrevious - $updatedFirstOpa) < 0.000001,
+    'full historical reimport recalculates subsequent publication percentage baselines');
+
 $correctionData = opaGetPublicationEditData($db, $firstPublicationId);
 $correctionSubmitted = [];
 $expectedCorrectedOpa = 0.0;
@@ -672,13 +730,14 @@ foreach (($correctionData['categories'] ?? []) as $correctionCategory) {
 }
 for ($sid = 1; $sid <= 10; $sid++) {
     $scoreTotal = 0.0;
+    $scoreCount = 0;
     foreach ($correctionSubmitted as $categoryKey => $categoryValues) {
         $weightStmt = $db->prepare('SELECT military_weight FROM scoring_categories WHERE category_key=?');
         $weightStmt->execute([$categoryKey]);
         $weight = (float)$weightStmt->fetchColumn();
-        if ($weight > 0) $scoreTotal += (float)$categoryValues[$sid]['score'] * $weight;
+        if ($weight > 0) { $scoreTotal += (float)$categoryValues[$sid]['score']; $scoreCount++; }
     }
-    $expectedCorrectedOpa = $sid === 1 ? $scoreTotal : $expectedCorrectedOpa;
+    $expectedCorrectedOpa = $sid === 1 && $scoreCount === 5 ? ($scoreTotal / 5) : $expectedCorrectedOpa;
 }
 $correctionReason = 'Corrected a transcription error in the first publication.';
 opaCorrectPublication($db, $firstPublicationId, $correctionSubmitted, 'Corrected first publication', $correctionReason, 'test-admin');
@@ -695,9 +754,12 @@ check((int)$correctedAmi['category_rank'] === (int)$correctionSubmitted['ami'][1
     && abs((float)$correctedAmi['category_score'] - (float)$correctionSubmitted['ami'][1]['score']) < 0.000001
     && (float)$correctedAmi['category_points'] === 11.0 - (float)$correctionSubmitted['ami'][1]['rank'],
     'published correction updates category rank, score, and points');
+$correctedWingRankStmt = $db->prepare('SELECT wing_rank FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=1');
+$correctedWingRankStmt->execute([$firstPublicationId]);
 check(abs($correctedOpa - $expectedCorrectedOpa) < 0.000001
-    && abs($secondPublicationPreviousOpa - $correctedOpa) < 0.000001,
-    'published correction recalculates OPA and later publication movement baselines');
+    && abs($secondPublicationPreviousOpa - $correctedOpa) < 0.000001
+    && $correctedWingRankStmt->fetchColumn() === null,
+    'published correction recalculates overall percentage and Group 1 movement, and invalidates a wing rank no longer supported by the source workbook');
 $auditEditStmt = $db->prepare("SELECT operation,reason,performed_by FROM scoring_publication_corrections WHERE publication_id=? ORDER BY id DESC LIMIT 1");
 $auditEditStmt->execute([$firstPublicationId]);
 $auditEdit = $auditEditStmt->fetch(PDO::FETCH_ASSOC);

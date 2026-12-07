@@ -50,6 +50,7 @@ foreach ($rankingRows as $row) {
         'squadron' => $squadron,
         'opa' => $row['opa'],
         'rank' => (int)$row['rank'],
+        'wing_rank' => $row['wing_rank'] !== null ? (int)$row['wing_rank'] : null,
     ];
 }
 
@@ -350,13 +351,14 @@ if ($challengeAwards) {
     </section>
     
     <h2>Overall Rankings</h2>
-    <p class="breakdown-explanation">Overall OPA calculation: OPA = (SAMI percentage score × 0.25) + (AMI percentage score × 0.25) + (PAI percentage score × 0.05) + (Commissioning Education percentage score × 0.75) + (Knowledge Testing percentage score × 0.75). Each weighted category contribution is added to produce the displayed OPA score. OPA Change = latest published OPA − previous publication OPA.</p>
+    <p class="breakdown-explanation">Overall percentage = the arithmetic average of the five scored category averages (SAMI, AMI, PAI, Commissioning Education, and Knowledge Testing). Group rank compares this percentage across CS01–CS10; wing rank compares the same percentage across CS01–CS40. Percent changes are shown in percentage points (pp).</p>
     <table class="rankings-table" id="rankings-table">
         <tr>
-            <th>Rank</th>
+            <th>Group 1 Rank</th>
             <th>Squadron</th>
-            <th>Overall OPA</th>
-            <th>OPA Change</th>
+            <th>Overall %</th>
+            <th>Wing Rank</th>
+            <th>Overall % Change</th>
             <th>Details</th>
         </tr>
         <?php $rank = 1; foreach ($ranked as $entry): $s = $entry['squadron']; ?>
@@ -371,16 +373,17 @@ if ($challengeAwards) {
                 <?php echo htmlspecialchars($s['name']); ?>
             </td>
             <td class="opa-value-cell">
-                <strong><?php echo number_format((float)$entry['opa'], 2); ?></strong>
-                <div class="opa-history" data-opa-history="<?php echo htmlspecialchars((string) $s['id']); ?>" aria-label="Recent OPA history"></div>
+                <strong><?php echo number_format((float)$entry['opa'], 2); ?>%</strong>
+                <div class="opa-history" data-opa-history="<?php echo htmlspecialchars((string) $s['id']); ?>" aria-label="Recent overall percentage history"></div>
             </td>
+            <td><?php echo ($entry['wing_rank'] ?? null) === null ? '—' : '#' . (int)$entry['wing_rank']; ?></td>
             <td class="movement-cell" data-squadron-id="<?php echo htmlspecialchars((string) $s['id']); ?>">—</td>
             <td>
                 <button type="button" class="details-btn" data-squadron-id="<?php echo htmlspecialchars((string) $s['id']); ?>" data-squadron-name="<?php echo htmlspecialchars($s['name']); ?>">Details</button>
             </td>
         </tr>
         <?php $rank++; endforeach; ?>
-        <?php if (!$ranked): ?><tr><td colspan="5" style="text-align:center;padding:22px;color:#667085;">Official OPA scores have not been published yet.</td></tr><?php endif; ?>
+        <?php if (!$ranked): ?><tr><td colspan="6" style="text-align:center;padding:22px;color:#667085;">Official overall percentages have not been published yet.</td></tr><?php endif; ?>
     </table>
 
     <!-- Score breakdown modal -->
@@ -700,9 +703,10 @@ if ('serviceWorker' in navigator) {
     function renderPublicationCard(title, publication) {
         return '<div class="breakdown-publication-card">' +
             '<h5>' + escapeHtml(title + ' · ' + publication.label) + '</h5>' +
-            '<div class="breakdown-opa">' + numberValue(publication.opa) + '</div>' +
-            '<span class="breakdown-meta">Calculation: SAMI × 0.25 + AMI × 0.25 + PAI × 0.05 + Commissioning Education × 0.75 + Knowledge Testing × 0.75 (percentage scores × weights, summed).</span>' +
-            '<div>Overall rank: <strong>#' + escapeHtml(publication.overall_rank) + '</strong></div>' +
+            '<div class="breakdown-opa">' + numberValue(publication.opa) + '%</div>' +
+            '<span class="breakdown-meta">Overall percentage: the average of the five scored category averages.</span>' +
+            '<div>Group 1 overall rank: <strong>#' + escapeHtml(publication.overall_rank) + '</strong></div>' +
+            '<div>Wing overall rank: <strong>' + (publication.wing_rank == null ? 'Not available' : '#' + escapeHtml(publication.wing_rank)) + '</strong></div>' +
             '<span class="breakdown-meta">Published ' + escapeHtml(publicationDate(publication)) + '</span>' +
             (publication.description ? '<span class="breakdown-meta breakdown-description">' + escapeHtml(publication.description) + '</span>' : '') +
             '<span class="breakdown-meta">Entry method: ' + escapeHtml(publication.data_entry_method || '—') + '</span>' +
@@ -717,21 +721,17 @@ if ('serviceWorker' in navigator) {
         function periodValues(value) {
             if (!value) return '<div class="breakdown-category-value">No category data</div>';
             var html = '<div class="breakdown-category-value">Group 1 category rank: <strong>#' + escapeHtml(value.rank) + '</strong></div>' +
-                '<div class="breakdown-category-value">Percentage score: <strong>' + numberValue(value.score) + '%</strong></div>' +
-                '<div class="breakdown-category-value">OPA weight: <strong>' + numberValue(value.weight, 2) + '</strong></div>' +
-                '<div class="breakdown-category-value">OPA points: <strong>' + numberValue(value.opa_points, 2) + '</strong></div>';
-            var source = [];
-            source.push('Wing score: ' + (value.wing_score !== null && value.wing_score !== undefined ? numberValue(value.wing_score, 2) + '%' : 'Not available'));
-            source.push('Wing rank: ' + (value.source_rank !== null && value.source_rank !== undefined ? '#' + value.source_rank : 'Not available'));
-            if (value.source_measurement !== null && value.source_measurement !== '') source.push('Raw measurement: ' + value.source_measurement);
-            if (source.length) html += '<div class="breakdown-category-source">' + source.map(escapeHtml).join('<br>') + '</div>';
+                '<div class="breakdown-category-value">Category average: <strong>' + numberValue(value.score) + '%</strong></div>' +
+                '<div class="breakdown-category-value">Wing category rank: <strong>' + (value.source_rank == null ? 'Not available' : '#' + escapeHtml(value.source_rank)) + '</strong></div>';
+            if (value.source_measurement !== null && value.source_measurement !== '') html += '<div class="breakdown-category-source">Source: ' + escapeHtml(value.source_measurement) + '</div>';
             return html;
         }
         var rankDelta = change.rank_movement;
+        var wingRankDelta = change.wing_rank_movement;
         var changeHtml = '<div class="breakdown-category-change-metrics">' +
-            '<div class="breakdown-change-metric"><span class="breakdown-change-metric-label">Rank movement</span><strong class="breakdown-change-metric-value ' + movementClass(rankDelta) + '">' + escapeHtml(rankMovement(rankDelta)) + '</strong></div>' +
-            '<div class="breakdown-change-metric"><span class="breakdown-change-metric-label">Score change</span><strong class="breakdown-change-metric-value ' + movementClass(change.score) + '">' + escapeHtml(signedValue(change.score, 2, ' pts')) + '</strong></div>' +
-            '<div class="breakdown-change-metric"><span class="breakdown-change-metric-label">OPA points change</span><strong class="breakdown-change-metric-value ' + movementClass(change.opa_points) + '">' + escapeHtml(signedValue(change.opa_points, 2, ' pts')) + '</strong></div>' +
+            '<div class="breakdown-change-metric"><span class="breakdown-change-metric-label">Group 1 rank movement</span><strong class="breakdown-change-metric-value ' + movementClass(rankDelta) + '">' + escapeHtml(rankMovement(rankDelta)) + '</strong></div>' +
+            '<div class="breakdown-change-metric"><span class="breakdown-change-metric-label">Wing rank movement</span><strong class="breakdown-change-metric-value ' + movementClass(wingRankDelta) + '">' + escapeHtml(rankMovement(wingRankDelta)) + '</strong></div>' +
+            '<div class="breakdown-change-metric"><span class="breakdown-change-metric-label">Category percentage change</span><strong class="breakdown-change-metric-value ' + movementClass(change.score) + '">' + escapeHtml(signedValue(change.score, 2, ' pp')) + '</strong></div>' +
             '</div>';
         if (!a || !b) changeHtml = '<div class="breakdown-category-value">This category is present in only one selected publication.</div>';
         return '<article class="breakdown-category-card">' +
@@ -747,12 +747,11 @@ if ('serviceWorker' in navigator) {
         if (!categories || !categories.length) return '';
         var rows = categories.map(function (category) {
             var change = category.change || {};
-            var rankDelta = change.rank_movement;
             return '<tr>' +
                 '<th scope="row">' + escapeHtml(category.name) + '</th>' +
-                '<td class="' + movementClass(rankDelta) + '">' + escapeHtml(rankMovement(rankDelta)) + '</td>' +
+                '<td class="' + movementClass(change.rank_movement) + '">' + escapeHtml(rankMovement(change.rank_movement)) + '</td>' +
+                '<td class="' + movementClass(change.wing_rank_movement) + '">' + escapeHtml(rankMovement(change.wing_rank_movement)) + '</td>' +
                 '<td class="' + movementClass(change.score) + '">' + escapeHtml(signedValue(change.score, 2, ' pp')) + '</td>' +
-                '<td class="' + movementClass(change.opa_points) + '">' + escapeHtml(signedValue(change.opa_points, 2, ' pts')) + '</td>' +
                 '</tr>';
         }).join('');
         return '<div class="breakdown-section breakdown-quick-change">' +
@@ -760,7 +759,7 @@ if ('serviceWorker' in navigator) {
             '<p class="breakdown-explanation">Direct comparison: ' + escapeHtml(publicationA.label) +
             ' → ' + escapeHtml(publicationB.label) + '. Positive rank movement means places gained.</p>' +
             '<div class="breakdown-quick-table-wrap"><table class="breakdown-quick-table">' +
-            '<thead><tr><th>Category</th><th>Rank movement</th><th>Score change</th><th>OPA points change</th></tr></thead>' +
+            '<thead><tr><th>Category</th><th>Group 1 rank movement</th><th>Wing rank movement</th><th>Average change</th></tr></thead>' +
             '<tbody>' + rows + '</tbody></table></div></div>';
     }
 
@@ -786,21 +785,22 @@ if ('serviceWorker' in navigator) {
             '<label class="breakdown-control">Compare to (B)' +
             '<select id="breakdown-publication-b">' + optionsB + '</select></label>' +
             '</div>' +
-            '<p class="breakdown-explanation">OPA is calculated by multiplying each military category percentage score by its configured weight, then adding the weighted values. Changes are calculated directly between the two selected publications. Positive rank movement means the squadron improved its position. OPA changes are shown in score units.</p>' +
+            '<p class="breakdown-explanation">Overall percentage is the arithmetic average of the five scored category averages. Changes are shown in percentage points (pp). Group 1 rank compares the ten Group 1 squadrons; wing rank compares all forty squadrons.</p>' +
             '<div class="breakdown-summary-grid">' +
             renderPublicationCard('Publication A', a) +
             renderPublicationCard('Publication B', b) +
             '<div class="breakdown-publication-card breakdown-change-card">' +
             '<h5>Change (B − A)</h5>' +
-            '<div class="breakdown-opa ' + movementClass(overallChange.opa) + '">' + escapeHtml(signedValue(overallChange.opa, 2, ' pts')) + '</div>' +
-            '<div>OPA change</div>' +
-            '<div style="margin-top:8px">Overall rank: <strong class="' + movementClass(overallChange.rank_movement) + '">' + escapeHtml(rankMovement(overallChange.rank_movement)) + '</strong></div>' +
+            '<div class="breakdown-opa ' + movementClass(overallChange.opa) + '">' + escapeHtml(signedValue(overallChange.opa, 2, ' pp')) + '</div>' +
+            '<div>Overall percentage change</div>' +
+            '<div style="margin-top:8px">Group 1 rank: <strong class="' + movementClass(overallChange.rank_movement) + '">' + escapeHtml(rankMovement(overallChange.rank_movement)) + '</strong></div>' +
+            '<div style="margin-top:8px">Wing rank: <strong class="' + movementClass(overallChange.wing_rank_movement) + '">' + escapeHtml(rankMovement(overallChange.wing_rank_movement)) + '</strong></div>' +
             '</div></div>';
 
         html += renderQuickCategoryChanges(data.categories || [], a, b);
 
         html += '<div class="breakdown-section"><h4>OPA Category Breakdown</h4>' +
-            '<p class="breakdown-explanation">' + escapeHtml(data.category_count) + ' category entries are included in the selected publication comparison. Each category shows its configured OPA weight and its contribution to the squadron’s OPA points (percentage score × weight). The overall OPA equation is: OPA = (SAMI score × 0.25) + (AMI score × 0.25) + (PAI score × 0.05) + (Commissioning Education score × 0.75) + (Knowledge Testing score × 0.75). The overall OPA is the sum of these category OPA points.</p>' +
+            '<p class="breakdown-explanation">' + escapeHtml(data.category_count) + ' category entries are shown. Each has its own Group 1 rank, wing rank, average percentage, and period-to-period changes. The overall percentage is the unweighted average of the five scored categories.</p>' +
             '<div class="breakdown-category-list">';
         if (data.categories && data.categories.length) {
             data.categories.forEach(function (category) {
