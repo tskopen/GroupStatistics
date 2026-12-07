@@ -153,7 +153,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['opa_import_preview'] = [
                 'draft_id' => $draftId, 'file_name' => basename((string)$file['name']),
                 'file_hash' => $hash, 'preview' => $preview, 'import_mode' => $importMode,
-                'categories' => array_values(array_unique(array_map(static function ($categoryId) use ($db) {
+                'source_sheets' => $sheets, 'categories' => array_values(array_unique(array_map(static function ($categoryId) use ($db) {
                     $stmt = $db->prepare('SELECT display_name FROM scoring_categories WHERE id=?');
                     $stmt->execute([(int)$categoryId]);
                     return (string)$stmt->fetchColumn();
@@ -166,7 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'apply_import') {
             $pending = $_SESSION['opa_import_preview'] ?? null;
             if (!$pending || (int)$pending['draft_id'] !== $draftId) throw new RuntimeException('The import preview expired. Upload the workbook again.');
-            $applied = opaApplyImportPreview($db, $draftId, $pending['preview'], $pending['file_name'], $pending['file_hash'], $username);
+            $applied = opaApplyImportPreview($db, $draftId, $pending['preview'], $pending['file_name'], $pending['file_hash'], $username, $pending['source_sheets'] ?? []);
             unset($_SESSION['opa_import_preview']);
             opaEnsureDraftRows($db, $draftId);
             opaRedirectToDraft($draftId, ['notice' => 'imported', 'records' => $applied]);
