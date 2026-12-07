@@ -130,6 +130,28 @@ check($paiPooledRows[1]['category_rank'] === null
     && count(array_filter($pooledCategoryPreview['warnings'], static fn($warning) => str_contains($warning, 'tied pooled averages'))) === 2,
     'tied pooled AMI and PAI averages keep ranks blank and emit manual-resolution warnings');
 
+$makeRawWingAssessmentSheet = static function (string $name, callable $scoreForSquadron): array {
+    $rows = [['row_number' => 1, 'cells' => [0 => 'Unit', 1 => 'Score']]];
+    for ($sid = 1; $sid <= 40; $sid++) {
+        $rows[] = [
+            'row_number' => $sid + 1,
+            'cells' => [0 => 'CS' . str_pad((string)$sid, 2, '0', STR_PAD_LEFT), 1 => (string)$scoreForSquadron($sid)],
+        ];
+    }
+    return ['name' => $name, 'rows' => $rows];
+};
+$fullWingPreview = opaBuildPooledAverageImportPreview([
+    $makeRawWingAssessmentSheet('AMI 5', static fn($sid) => 100 - $sid),
+], $categoryRows);
+$fullWingAmiRows = $fullWingPreview['records'][(int)$categoryByKey['ami']['id']] ?? [];
+check(count($fullWingAmiRows) === 10
+    && abs((float)$fullWingAmiRows[1]['wing_score'] - 99.0) < 0.000001
+    && abs((float)$fullWingAmiRows[10]['wing_score'] - 90.0) < 0.000001
+    && (int)$fullWingAmiRows[1]['source_rank'] === 1
+    && (int)$fullWingAmiRows[10]['source_rank'] === 10
+    && $fullWingAmiRows[1]['category_rank'] === null,
+    'raw workbook scraping calculates per-squadron wing scores and ranks against CS01-CS40 while keeping Group 1 ranks separate');
+
 $tiedImportDraftId = opaCreateDraft($db, 'test-admin', 'Tied pooled assessment import');
 $tiedRankSeed = $db->prepare('UPDATE scoring_draft_scores SET category_rank=?,category_score=? WHERE draft_id=? AND category_id=? AND squadron_id=?');
 foreach (['ami', 'pai'] as $key) {
@@ -163,11 +185,26 @@ foreach ($categoryRows as $category) {
         $draftUpdate->execute([$sid, 100 - $sid, date('c'), $draftId, (int)$category['id'], $sid]);
     }
 }
+$db->prepare('UPDATE scoring_draft_scores SET wing_score=? WHERE draft_id=? AND category_id=? AND squadron_id=1')->execute([97.25, $draftId, (int)$amiCategory['id']]);
 $draftValidation = opaValidateDraft($db, $draftId);
 check(count($draftValidation['errors']) === 0, 'complete unique 1–10 category rankings and 0–100 scores pass publish validation');
 $draftPreview = opaGetDraftPreview($db, $draftId);
 check($draftPreview[0]['squadron_id'] === 1 && abs($draftPreview[0]['opa'] - 202.95) < 0.000001, 'OPA preview applies the reconstructed Military category weights');
 $firstPublication = opaPublishDraft($db, $draftId, 'test-admin');
+$publishedWingStmt = $db->prepare('SELECT wing_score FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=1');
+$publishedWingStmt->execute([$firstPublication['publication_id'], 'ami']);
+check(abs((float)$publishedWingStmt->fetchColumn() - 97.25) < 0.000001, 'publication snapshots retain imported wing score values');
+$historicalWingPreview = ['records' => [(int)$amiCategory['id'] => [1 => ['squadron_id'=>1,'source_rank'=>4,'wing_score'=>96.75]]]];
+$historicalWingCount = opaApplyHistoricalWingImport($db, (int)$firstPublication['publication_id'], $historicalWingPreview, 'historical-ami.xlsx', hash('sha256', 'historical-ami'), 'Restore missing historical wing data', 'test-admin');
+$historicalWingRow = $db->prepare('SELECT category_rank,category_score,category_points,source_rank,wing_score FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=1');
+$historicalWingRow->execute([$firstPublication['publication_id'], 'ami']);
+$restoredWing = $historicalWingRow->fetch(PDO::FETCH_ASSOC);
+$historicalWingAudit = opaGetPublicationImportHistory($db, (int)$firstPublication['publication_id']);
+check($historicalWingCount === 1 && (int)$restoredWing['source_rank'] === 4 && abs((float)$restoredWing['wing_score'] - 96.75) < 0.000001
+    && (int)$restoredWing['category_rank'] === 1 && abs((float)$restoredWing['category_score'] - 99.0) < 0.000001
+    && (float)$restoredWing['category_points'] === 10.0
+    && count($historicalWingAudit) === 1 && $historicalWingAudit[0]['reason'] === 'Restore missing historical wing data',
+    'historical Excel reimport restores wing score/rank with an audit while preserving published OPA values');
 $firstBoard = opaGetPublishedLeaderboard($db);
 check(count($firstBoard) === 10 && (int)$firstBoard[0]['squadron_id'] === 1, 'published OPA leaderboard includes only Squadrons 1–10');
 
@@ -345,16 +382,22 @@ $rankCheck->execute([$rankDraftId, (int)$amiCategory['id']]);
 check((int)$rankCheck->fetchColumn() === 1, 'admin recalculation ranks percentage scores using the configured category direction');
 $provenanceDraftId = opaCreateDraft($db, 'test-admin', 'Field provenance test');
 $provenancePreview = ['records' => [(int)$amiCategory['id'] => [1 => [
-    'category_rank' => 1, 'category_score' => null, 'source_rank' => 14, 'source_measurement' => null,
+    'category_rank' => 1, 'category_score' => null, 'source_rank' => 14, 'wing_score' => 88.5, 'source_measurement' => null,
 ]]]];
 opaApplyImportPreview($db, $provenanceDraftId, $provenancePreview, 'provenance.xlsx', hash('sha256', 'field-provenance-test'), 'test-admin');
 $provenanceStmt = $db->prepare('SELECT rank_source,score_source FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
 $provenanceStmt->execute([$provenanceDraftId, (int)$amiCategory['id']]);
 $provenance = $provenanceStmt->fetch(PDO::FETCH_ASSOC);
-check($provenance['rank_source'] === 'import' && $provenance['score_source'] === 'manual', 'rank and percentage provenance are tracked independently when only one field is imported');
+$provenanceWing = $db->prepare('SELECT wing_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
+$provenanceWing->execute([$provenanceDraftId, (int)$amiCategory['id']]);
+check($provenance['rank_source'] === 'import' && $provenance['score_source'] === 'manual' && abs((float)$provenanceWing->fetchColumn() - 88.5) < 0.000001, 'draft imports store wing scores independently from Group 1 category scores and rank provenance');
 
 
 
+$wingSchemaColumns = $db->query('PRAGMA table_info(scoring_publication_scores)')->fetchAll(PDO::FETCH_COLUMN, 1);
+check(in_array('wing_score', $wingSchemaColumns, true)
+    && (bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scoring_publication_imports'")->fetchColumn(),
+    'wing score persistence and historical import audit migration are installed');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='squadrons'")->fetchColumn(),'core schema migration creates squadrons');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_subscriptions'")->fetchColumn(),'notification migration creates subscription table');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_announcements'")->fetchColumn(),'announcement migration creates separate announcements table');
