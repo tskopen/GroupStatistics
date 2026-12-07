@@ -434,6 +434,9 @@ body {
                                 <th><?php echo historyH($publicationComparison['publication_a']['label']); ?> Rank</th>
                                 <th><?php echo historyH($publicationComparison['publication_b']['label']); ?> Rank</th>
                                 <th>Rank Movement</th>
+                                <th><?php echo historyH($publicationComparison['publication_a']['label']); ?> Wing Rank</th>
+                                <th><?php echo historyH($publicationComparison['publication_b']['label']); ?> Wing Rank</th>
+                                <th>Wing Rank Movement</th>
                                 <th><?php echo historyH($publicationComparison['publication_a']['label']); ?> Score</th>
                                 <th><?php echo historyH($publicationComparison['publication_b']['label']); ?> Score</th>
                                 <th>Score Change</th>
@@ -448,6 +451,10 @@ body {
                             $valueA = $row['a'];
                             $valueB = $row['b'];
                             $rankDelta = $row['change']['rank_movement'];
+                            $wingRankA = $valueA['source_rank'] ?? null;
+                            $wingRankB = $valueB['source_rank'] ?? null;
+                            $wingRankDelta = ($wingRankA !== null && $wingRankB !== null) ? (int)$wingRankA - (int)$wingRankB : null;
+                            $wingRankClass = $wingRankDelta === null ? 'history-change-same' : ($wingRankDelta > 0 ? 'history-change-up' : ($wingRankDelta < 0 ? 'history-change-down' : 'history-change-same'));
                             $scoreDelta = $row['change']['score'];
                             $pointsDelta = $row['change']['points'];
                             $rankClass = $rankDelta === null ? 'history-change-same' : ($rankDelta > 0 ? 'history-change-up' : ($rankDelta < 0 ? 'history-change-down' : 'history-change-same'));
@@ -463,6 +470,16 @@ body {
                                     if ($rankDelta === null) echo '—';
                                     elseif ($rankDelta > 0) echo '+' . (int)$rankDelta . ' places gained';
                                     elseif ($rankDelta < 0) echo (int)$rankDelta . ' places lost';
+                                    else echo 'No change';
+                                ?>
+                            </td>
+                            <td><?php echo $wingRankA !== null ? '#' . (int)$wingRankA : '—'; ?></td>
+                            <td><?php echo $wingRankB !== null ? '#' . (int)$wingRankB : '—'; ?></td>
+                            <td class="<?php echo $wingRankClass; ?>">
+                                <?php
+                                    if ($wingRankDelta === null) echo '—';
+                                    elseif ($wingRankDelta > 0) echo '+' . (int)$wingRankDelta . ' places gained';
+                                    elseif ($wingRankDelta < 0) echo (int)$wingRankDelta . ' places lost';
                                     else echo 'No change';
                                 ?>
                             </td>
