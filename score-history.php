@@ -437,6 +437,9 @@ body {
                                 <th><?php echo historyH($publicationComparison['publication_a']['label']); ?> Wing Rank</th>
                                 <th><?php echo historyH($publicationComparison['publication_b']['label']); ?> Wing Rank</th>
                                 <th>Wing Rank Movement</th>
+                                <th><?php echo historyH($publicationComparison['publication_a']['label']); ?> Wing Score</th>
+                                <th><?php echo historyH($publicationComparison['publication_b']['label']); ?> Wing Score</th>
+                                <th>Wing Score Change</th>
                                 <th><?php echo historyH($publicationComparison['publication_a']['label']); ?> Score</th>
                                 <th><?php echo historyH($publicationComparison['publication_b']['label']); ?> Score</th>
                                 <th>Score Change</th>
@@ -455,6 +458,10 @@ body {
                             $wingRankB = $valueB['source_rank'] ?? null;
                             $wingRankDelta = ($wingRankA !== null && $wingRankB !== null) ? (int)$wingRankA - (int)$wingRankB : null;
                             $wingRankClass = $wingRankDelta === null ? 'history-change-same' : ($wingRankDelta > 0 ? 'history-change-up' : ($wingRankDelta < 0 ? 'history-change-down' : 'history-change-same'));
+                            $wingScoreA = $valueA['wing_score'] ?? null;
+                            $wingScoreB = $valueB['wing_score'] ?? null;
+                            $wingScoreDelta = ($wingScoreA !== null && $wingScoreB !== null) ? (float)$wingScoreB - (float)$wingScoreA : null;
+                            $wingScoreClass = $wingScoreDelta === null ? 'history-change-same' : ($wingScoreDelta > 0.0000001 ? 'history-change-up' : ($wingScoreDelta < -0.0000001 ? 'history-change-down' : 'history-change-same'));
                             $scoreDelta = $row['change']['score'];
                             $pointsDelta = $row['change']['points'];
                             $rankClass = $rankDelta === null ? 'history-change-same' : ($rankDelta > 0 ? 'history-change-up' : ($rankDelta < 0 ? 'history-change-down' : 'history-change-same'));
@@ -483,6 +490,9 @@ body {
                                     else echo 'No change';
                                 ?>
                             </td>
+                            <td><?php echo $wingScoreA !== null ? number_format((float)$wingScoreA, 2) . '%' : '—'; ?></td>
+                            <td><?php echo $wingScoreB !== null ? number_format((float)$wingScoreB, 2) . '%' : '—'; ?></td>
+                            <td class="<?php echo $wingScoreClass; ?>"><?php echo $wingScoreDelta === null ? '—' : (($wingScoreDelta > 0 ? '+' : '') . number_format((float)$wingScoreDelta, 2) . ' pp'); ?></td>
                             <td><?php echo $valueA ? number_format((float)$valueA['score'], 2) . '%' : '—'; ?></td>
                             <td><?php echo $valueB ? number_format((float)$valueB['score'], 2) . '%' : '—'; ?></td>
                             <td class="<?php echo $scoreClass; ?>">
