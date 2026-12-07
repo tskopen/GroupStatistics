@@ -249,7 +249,7 @@ $scorePoints = $db->prepare('SELECT category_points FROM scoring_publication_sco
 $scorePoints->execute([$firstPublication['publication_id'], 'ami']);
 check((float)$scorePoints->fetchColumn() === 10.0, 'category points use the 10-to-1 rank scale');
 $breakdown = opaGetSquadronBreakdown($db, 1);
-check($breakdown !== null && count($breakdown['categories']) === 5, 'published squadron breakdown returns weighted Military category ranks and scores');
+check($breakdown !== null && count($breakdown['categories']) === 5, 'published squadron breakdown returns scored category ranks and percentages');
 
 $secondDraft = opaCreateDraft($db, 'test-admin', 'Second OPA test draft');
 foreach ($categoryRows as $category) {
@@ -261,7 +261,7 @@ $secondPublication = opaPublishDraft($db, $secondDraft, 'test-admin');
 $secondBoard = opaGetPublishedLeaderboard($db);
 $squadronOne = null;
 foreach ($secondBoard as $entry) if ((int)$entry['squadron_id'] === 1) $squadronOne = $entry;
-check($squadronOne !== null && (int)$squadronOne['rank_change'] === -9 && abs((float)$squadronOne['opa_change'] + 18.45) < 0.000001, 'publication snapshots capture OPA and overall rank changes');
+check($squadronOne !== null && (int)$squadronOne['rank_change'] === -9 && abs((float)$squadronOne['opa_change'] + 4.2) < 0.000001, 'publication snapshots capture overall percentage and Group 1 rank changes');
 $immutableSnapshot = false;
 try {
     $db->prepare('UPDATE scoring_publications SET published_by=? WHERE id=?')->execute(['changed', $firstPublication['publication_id']]);
@@ -272,10 +272,10 @@ check($immutableSnapshot, 'published scoring snapshot rows are append-only');
 
 $comparison12 = opaGetSquadronPublicationComparison($db, 1, $firstPublication['publication_id'], $secondPublication['publication_id']);
 check($comparison12 !== null && (int)$comparison12['publication_a']['publication_number'] === 1 && (int)$comparison12['publication_b']['publication_number'] === 2, 'OPA comparison accepts explicit P1 versus P2 selections');
-check(abs($comparison12['overall']['change']['opa'] + 18.45) < 0.000001 && (int)$comparison12['overall']['change']['rank_movement'] === -9, 'P1 versus P2 calculates OPA and rank movement directly between selected periods');
+check(abs($comparison12['overall']['change']['opa'] + 4.2) < 0.000001 && (int)$comparison12['overall']['change']['rank_movement'] === -9 && (int)$comparison12['overall']['change']['wing_rank_movement'] === 0, 'P1 versus P2 calculates overall percentage and both rank movements directly between selected periods');
 $amiComparison12 = null;
 foreach ($comparison12['categories'] as $categoryComparison) if ($categoryComparison['key'] === 'ami') $amiComparison12 = $categoryComparison;
-check($amiComparison12 !== null && (int)$amiComparison12['a']['rank'] === 1 && (int)$amiComparison12['b']['rank'] === 10 && abs($amiComparison12['change']['score'] + 9.0) < 0.000001 && abs($amiComparison12['a']['weight'] - 0.25) < 0.000001 && abs($amiComparison12['b']['weight'] - 0.25) < 0.000001 && abs($amiComparison12['change']['opa_points'] + 2.25) < 0.000001, 'category details compare rank, percentage score, configured weight, and weighted OPA points');
+check($amiComparison12 !== null && (int)$amiComparison12['a']['rank'] === 1 && (int)$amiComparison12['b']['rank'] === 10 && abs($amiComparison12['change']['score'] + 4.1) < 0.000001 && (int)$amiComparison12['a']['source_rank'] === 1 && (int)$amiComparison12['b']['source_rank'] === 1 && (int)$amiComparison12['change']['wing_rank_movement'] === 0, 'category details compare one percentage with Group 1 and wing ranks, without weighted OPA points');
 
 $thirdDraft = opaCreateDraft($db, 'test-admin', 'Third OPA test draft');
 foreach ($categoryRows as $category) {
@@ -286,9 +286,9 @@ foreach ($categoryRows as $category) {
 $thirdPublication = opaPublishDraft($db, $thirdDraft, 'test-admin');
 $comparison13 = opaGetSquadronPublicationComparison($db, 1, $firstPublication['publication_id'], $thirdPublication['publication_id']);
 check($comparison13 !== null && (int)$comparison13['publication_a']['publication_number'] === 1 && (int)$comparison13['publication_b']['publication_number'] === 3, 'OPA comparison supports non-adjacent P1 versus P3 selections');
-check(abs($comparison13['overall']['change']['opa'] + 26.65) < 0.000001 && (int)$comparison13['overall']['change']['rank_movement'] === -9, 'P1 versus P3 movement is calculated against P1 rather than P2');
+check(abs($comparison13['overall']['change']['opa'] + 8.2) < 0.000001 && (int)$comparison13['overall']['change']['rank_movement'] === -9 && (int)$comparison13['overall']['change']['wing_rank_movement'] === 0, 'P1 versus P3 movement is calculated against P1 rather than P2');
 $comparisonReverse = opaGetSquadronPublicationComparison($db, 1, $thirdPublication['publication_id'], $firstPublication['publication_id']);
-check($comparisonReverse !== null && abs($comparisonReverse['overall']['change']['opa'] - 26.65) < 0.000001, 'publication comparison direction reverses when the A and B selectors are swapped');
+check($comparisonReverse !== null && abs($comparisonReverse['overall']['change']['opa'] - 8.2) < 0.000001, 'publication comparison direction reverses when the A and B selectors are swapped');
 $allSquadronComparison = opaGetPublicationLeaderboardComparison($db, $firstPublication['publication_id'], $thirdPublication['publication_id']);
 $squadronOneOverallComparison = null;
 foreach ($allSquadronComparison['squadrons'] as $comparisonRow) {
@@ -299,9 +299,10 @@ check($allSquadronComparison['publication_a']['label'] === 'P1'
     && count($allSquadronComparison['squadrons']) === 10,
     'publication history comparison returns every squadron for non-adjacent P1 versus P3 selections');
 check($squadronOneOverallComparison !== null
-    && abs((float)$squadronOneOverallComparison['opa_change'] + 26.65) < 0.000001
-    && (int)$squadronOneOverallComparison['rank_movement'] === -9,
-    'all-squadron comparison calculates cumulative OPA and rank movement directly between selected publications');
+    && abs((float)$squadronOneOverallComparison['opa_change'] + 8.2) < 0.000001
+    && (int)$squadronOneOverallComparison['rank_movement'] === -9
+    && (int)$squadronOneOverallComparison['wing_rank_movement'] === 0,
+    'all-squadron comparison calculates overall percentage and both rank movements between selected publications');
 $categoryComparison13 = opaGetPublicationCategoryComparison($db, $firstPublication['publication_id'], $thirdPublication['publication_id']);
 $amiGroupComparison = null;
 foreach ($categoryComparison13 as $categoryComparison) if ($categoryComparison['key'] === 'ami') $amiGroupComparison = $categoryComparison;
@@ -315,16 +316,17 @@ check(count($categoryComparison13) === count($categoryRows) && $amiGroupComparis
 check($amiSquadronOne !== null
     && (int)$amiSquadronOne['a']['rank'] === 1
     && (int)$amiSquadronOne['b']['rank'] === 10
-    && abs((float)$amiSquadronOne['change']['score'] + 13.0) < 0.000001
+    && abs((float)$amiSquadronOne['change']['score'] + 8.1) < 0.000001
     && (float)$amiSquadronOne['change']['points'] === -9.0
-    && (int)$amiSquadronOne['change']['rank_movement'] === -9,
-    'P1 to P3 category comparison calculates rank, percentage score, and category point deltas directly across the selected periods');
+    && (int)$amiSquadronOne['change']['rank_movement'] === -9
+    && (int)$amiSquadronOne['change']['wing_rank_movement'] === 0,
+    'P1 to P3 category comparison calculates Group 1 and wing rank plus percentage deltas across the selected periods');
 $categoryComparisonReverse = opaGetPublicationCategoryComparison($db, $thirdPublication['publication_id'], $firstPublication['publication_id']);
 $reverseAmi = null;
 foreach ($categoryComparisonReverse as $categoryComparison) if ($categoryComparison['key'] === 'ami') $reverseAmi = $categoryComparison;
 $reverseSquadronOne = $reverseAmi['squadrons'][0] ?? null;
 check($reverseSquadronOne !== null
-    && abs((float)$reverseSquadronOne['change']['score'] - 13.0) < 0.000001
+    && abs((float)$reverseSquadronOne['change']['score'] - 8.1) < 0.000001
     && (float)$reverseSquadronOne['change']['points'] === 9.0,
     'category comparison deltas reverse when publication A and B are swapped');
 
@@ -333,7 +335,7 @@ $squadronOneHistory = $recentOpaHistory[1] ?? [];
 check(count($squadronOneHistory) === 2
     && $squadronOneHistory[0]['label'] === 'P2'
     && $squadronOneHistory[1]['label'] === 'P3'
-    && abs((float)$squadronOneHistory[1]['opa'] - 176.3) < 0.000001,
+    && abs((float)$squadronOneHistory[1]['opa'] - 86.0) < 0.000001,
     'main-board OPA history keeps the latest publications in chronological order with stable P labels');
 
 

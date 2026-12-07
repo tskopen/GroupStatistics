@@ -699,9 +699,8 @@ function opaGetSquadronPublicationComparison(PDO $db, int $squadronId, ?int $pub
     $overallB = $overallStmt->fetch(PDO::FETCH_ASSOC);
     if (!$overallA || !$overallB) return null;
 
-    $categoryStmt = $db->prepare('SELECT s.category_key,s.category_name,s.category_rank,s.category_score,s.source_rank,s.source_measurement,
-        COALESCE(c.military_weight,0) AS category_weight
-        FROM scoring_publication_scores s JOIN scoring_categories c ON c.category_key=s.category_key
+    $categoryStmt = $db->prepare('SELECT s.category_key,s.category_name,s.category_rank,s.category_score,s.source_rank,s.source_measurement
+        FROM scoring_publication_scores s
         WHERE s.publication_id=? AND s.squadron_id=? ORDER BY s.category_name');
     $categoryStmt->execute([$publicationAId, $squadronId]);
     $categoryA = [];
@@ -721,8 +720,6 @@ function opaGetSquadronPublicationComparison(PDO $db, int $squadronId, ?int $pub
             return [
                 'rank' => (int)$row['category_rank'],
                 'score' => (float)$row['category_score'],
-                'weight' => (float)$row['category_weight'],
-                'opa_points' => (float)$row['category_score'] * (float)$row['category_weight'],
                 'source_rank' => $row['source_rank'] !== null ? (int)$row['source_rank'] : null,
                 'source_measurement' => $row['source_measurement'],
             ];
@@ -736,8 +733,8 @@ function opaGetSquadronPublicationComparison(PDO $db, int $squadronId, ?int $pub
             'b' => $valueB,
             'change' => [
                 'rank_movement' => ($valueA !== null && $valueB !== null) ? $valueA['rank'] - $valueB['rank'] : null,
+                'wing_rank_movement' => ($valueA !== null && $valueB !== null && $valueA['source_rank'] !== null && $valueB['source_rank'] !== null) ? $valueA['source_rank'] - $valueB['source_rank'] : null,
                 'score' => ($valueA !== null && $valueB !== null) ? $valueB['score'] - $valueA['score'] : null,
-                'opa_points' => ($valueA !== null && $valueB !== null) ? $valueB['opa_points'] - $valueA['opa_points'] : null,
             ],
         ];
     }
