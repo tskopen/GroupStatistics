@@ -75,6 +75,7 @@ check((int)$db->query("SELECT COUNT(*) FROM scoring_categories WHERE military_we
 $categoryRows = opaGetCategories($db);
 $categoryByKey = [];
 foreach ($categoryRows as $category) $categoryByKey[$category['category_key']] = $category;
+$amiCategory = $categoryByKey['ami'] ?? null;
 check((int)($categoryByKey['nmfmarching']['military_weight'] ?? -1) === 0
     && (int)($categoryByKey['nmfmarching']['is_active'] ?? 0) === 1,
     'NMF Marching exists as an active tracking-only category with zero OPA weight');
@@ -141,15 +142,16 @@ $makeRawWingAssessmentSheet = static function (string $name, callable $scoreForS
     return ['name' => $name, 'rows' => $rows];
 };
 $fullWingPreview = opaBuildPooledAverageImportPreview([
-    $makeRawWingAssessmentSheet('AMI 5', static fn($sid) => 100 - $sid),
+    $makeRawWingAssessmentSheet('AMI 5', static fn($sid) => $sid <= 10 ? 50 - $sid : 110 - $sid),
 ], $categoryRows);
 $fullWingAmiRows = $fullWingPreview['records'][(int)$categoryByKey['ami']['id']] ?? [];
 check(count($fullWingAmiRows) === 10
-    && abs((float)$fullWingAmiRows[1]['wing_score'] - 99.0) < 0.000001
-    && abs((float)$fullWingAmiRows[10]['wing_score'] - 90.0) < 0.000001
-    && (int)$fullWingAmiRows[1]['source_rank'] === 1
-    && (int)$fullWingAmiRows[10]['source_rank'] === 10
-    && $fullWingAmiRows[1]['category_rank'] === null,
+    && abs((float)$fullWingAmiRows[1]['wing_score'] - 49.0) < 0.000001
+    && abs((float)$fullWingAmiRows[10]['wing_score'] - 40.0) < 0.000001
+    && (int)$fullWingAmiRows[1]['source_rank'] === 21
+    && (int)$fullWingAmiRows[10]['source_rank'] === 30
+    && (int)$fullWingAmiRows[1]['category_rank'] === 1
+    && (int)$fullWingAmiRows[10]['category_rank'] === 10,
     'raw workbook scraping calculates per-squadron wing scores and ranks against CS01-CS40 while keeping Group 1 ranks separate');
 
 $tiedImportDraftId = opaCreateDraft($db, 'test-admin', 'Tied pooled assessment import');
