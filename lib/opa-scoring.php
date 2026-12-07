@@ -1498,31 +1498,44 @@ function opaValidateHistoricalPublicationImport(PDO $db,int $publicationId,array
     $stmt=$db->prepare('SELECT DISTINCT category_key FROM scoring_publication_scores WHERE publication_id=?');$stmt->execute([$publicationId]);
     $existingKeys=array_fill_keys($stmt->fetchAll(PDO::FETCH_COLUMN),true);$categories=[];
     foreach(opaGetCategories($db,false) as $category)$categories[(int)$category['id']]=$category;
-    $required=[];
-    foreach($categories as $id=>$category)if((float)($category['military_weight']??0)>0&&isset($existingKeys[$category['category_key']]))$required[]=$id;
-    if(count($required)!==5)$errors[]='This publication must contain all five scored categories for a full reimport.';
+    // Historical workbook uploads are incremental: validate only scored
+    // categories actually present in this workbook. Omitted categories retain
+    // their previously published values (for example, Commissioning Education
+    // or Knowledge Testing may not be included in every export).
     $records=$preview['records']??[];
-    foreach($required as $id){
+    $providedScored=[];
+    foreach($records as $id=>$rows){
+        $id=(int)$id;
+        if(!isset($categories[$id]) || !isset($existingKeys[$categories[$id]['category_key']])) continue;
+        if((float)($categories[$id]['military_weight']??0)>0) $providedScored[]=$id;
+    }
+    foreach($providedScored as $id){
         $category=$categories[$id];$rows=$records[$id]??[];
-        if(count($rows)!==10){$errors[]=$category['display_name'].': workbook must contain all ten Group 1 squadron averages.';continue;}
+        if(count($rows)!==10){$errors[]=$category['display_name'].': workbook must contain all ten Group 1 squadron averages for a category it updates.';continue;}
         $seen=[];
         foreach(range(1,10) as $sid){
             $row=$rows[$sid]??$rows[(string)$sid]??null;
             if(!$row){$errors[]=$category['display_name'].': Squadron '.$sid.' is missing.';continue;}
-            $score=$row['category_score']??null;$rank=$row['category_rank']??null;$wingRank=$row['source_rank']??null;
+            $score=$row['category_score']??null;$rank=$row['category_rank']??null;
             if($score===null||!is_numeric($score)||!is_finite((float)$score)||(float)$score<0||(float)$score>100)$errors[]=$category['display_name'].': Squadron '.$sid.' needs a valid average.';
             if($rank===null||!is_numeric($rank)||(int)$rank<1||(int)$rank>10||floor((float)$rank)!=(float)$rank)$errors[]=$category['display_name'].': Squadron '.$sid.' needs a Group 1 rank; resolve tied averages before importing.';
             elseif(isset($seen[(int)$rank]))$errors[]=$category['display_name'].': duplicate Group 1 rank #'.(int)$rank.'.';else $seen[(int)$rank]=true;
-            if($wingRank===null||!is_numeric($wingRank)||(int)$wingRank<1||(int)$wingRank>40||floor((float)$wingRank)!=(float)$wingRank)$errors[]=$category['display_name'].': Squadron '.$sid.' needs a valid wing rank.';
         }
         if(count($seen)!==10)$errors[]=$category['display_name'].': Group 1 ranks must cover 1–10 exactly once.';
-        if((int)($preview['wing_counts'][$id]??0)!==40)$errors[]=$category['display_name'].': averages for all 40 squadrons are required.';
     }
+    if(!$records)$errors[]='The workbook did not contain any category averages that match this publication.';
+
+    // Overall wing ranks are performance-derived when the workbook contains
+    // complete five-category data for all forty squadrons. A partial import
+    // must not fail or erase the previously published ranks just because it
+    // omitted categories; those ranks are left unchanged in that case.
     $overallRanks=$preview['overall_wing_ranks']??[];
-    if((int)($preview['overall_wing_coverage']??0)!==40||count($overallRanks)!==10)$errors[]='Overall wing rank requires all 40 squadrons to have all five scored category averages.';
-    foreach(range(1,10) as $sid){
-        $rank=$overallRanks[$sid]??$overallRanks[(string)$sid]??null;
-        if($rank===null||!is_numeric($rank)||(int)$rank<1||(int)$rank>40||floor((float)$rank)!=(float)$rank)$errors[]='Overall wing rank is missing for Squadron '.$sid.'.';
+    $hasCompleteOverallRanks=(int)($preview['overall_wing_coverage']??0)===40 && count($overallRanks)===10;
+    if($hasCompleteOverallRanks){
+        foreach(range(1,10) as $sid){
+            $rank=$overallRanks[$sid]??$overallRanks[(string)$sid]??null;
+            if($rank===null||!is_numeric($rank)||(int)$rank<1||(int)$rank>40||floor((float)$rank)!=(float)$rank)$errors[]='Calculated overall wing rank is invalid for Squadron '.$sid.'.';
+        }
     }
     return ['errors'=>array_values(array_unique($errors)),'records'=>$records,'categories'=>$categories];
 }
@@ -1548,7 +1561,9 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
             $old=$existing[$key][$sid];$score=$record['category_score']??null;
             if($score===null||!is_numeric($score)||!is_finite((float)$score)||(float)$score<0||(float)$score>100)continue;
             $rank=$record['category_rank']??$old['category_rank'];if($rank===null||!is_numeric($rank)||(int)$rank<1||(int)$rank>10)continue;
-            $wingRank=$record['source_rank']??$old['source_rank'];
+            // Category-level wing rank is calculated from the wing performance
+            // pool when available; retain the previous value on a partial export.
+            $wingRank=array_key_exists('source_rank',$record)&&$record['source_rank']!==null?$record['source_rank']:$old['source_rank'];
             $updates[]=['id'=>(int)$old['id'],'category_key'=>$key,'squadron_id'=>$sid,
                 'before'=>['category_rank'=>(int)$old['category_rank'],'category_score'=>(float)$old['category_score'],'category_points'=>(float)$old['category_points'],'source_rank'=>$old['source_rank']!==null?(int)$old['source_rank']:null,'source_measurement'=>$old['source_measurement']],
                 'rank'=>(int)$rank,'score'=>(float)$score,'points'=>11-(int)$rank,'wing_rank'=>$wingRank!==null?(int)$wingRank:null,
@@ -1566,8 +1581,12 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
             $after[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id'],'category_rank'=>$item['rank'],'category_score'=>$item['score'],'category_points'=>$item['points'],'source_rank'=>$item['wing_rank'],'source_measurement'=>$item['measurement']];
             $update->execute([$item['rank'],$item['score'],$item['points'],$item['wing_rank'],$item['measurement'],$item['id']]);
         }
-        $ranks=$preview['overall_wing_ranks'];$updateRank=$db->prepare('UPDATE scoring_publication_squadrons SET wing_rank=? WHERE publication_id=? AND squadron_id=?');
-        foreach(range(1,10) as $sid)$updateRank->execute([(int)($ranks[$sid]??$ranks[(string)$sid]),$publicationId,$sid]);
+        $ranks=$preview['overall_wing_ranks']??[];
+        $hasCompleteOverallRanks=(int)($preview['overall_wing_coverage']??0)===40 && count($ranks)===10;
+        if($hasCompleteOverallRanks){
+            $updateRank=$db->prepare('UPDATE scoring_publication_squadrons SET wing_rank=? WHERE publication_id=? AND squadron_id=?');
+            foreach(range(1,10) as $sid)$updateRank->execute([(int)($ranks[$sid]??$ranks[(string)$sid]),$publicationId,$sid]);
+        }
         $db->prepare("UPDATE scoring_publications SET data_entry_method='excel',source_filename=?,records_processed=? WHERE id=?")->execute([basename($fileName),count($updates),$publicationId]);
         opaRecalculatePublicationSnapshots($db);opaEnablePublicationImmutability($db);
         $audit=$db->prepare('INSERT INTO scoring_publication_imports (publication_id,file_name,file_sha256,records_processed,categories_json,reason,imported_by,imported_at,before_json,after_json) VALUES(?,?,?,?,?,?,?,?,?,?)');
