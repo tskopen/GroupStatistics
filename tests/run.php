@@ -133,12 +133,12 @@ check(abs((float)$paiPooledRows[1]['category_score'] - 90.0) < 0.000001
     && (int)$nmfMarchingPooledRows[10]['category_rank'] === 1
     && (int)$nmfMarchingPooledRows[1]['category_rank'] === 10,
     'pooled means combine like categories and rank NMF Marching independently');
-check($paiPooledRows[1]['category_rank'] === null
-    && $amiPooledRows[1]['category_rank'] === null
-    && !empty($paiPooledRows[1]['clear_rank'])
-    && !empty($amiPooledRows[1]['clear_rank'])
+check((int)$paiPooledRows[1]['category_rank'] === 1
+    && (int)$paiPooledRows[10]['category_rank'] === 1
+    && (int)$amiPooledRows[1]['category_rank'] === 1
+    && (int)$amiPooledRows[10]['category_rank'] === 1
     && count(array_filter($pooledCategoryPreview['warnings'], static fn($warning) => str_contains($warning, 'tied pooled averages'))) === 2,
-    'tied pooled AMI and PAI averages keep ranks blank and emit manual-resolution warnings');
+    'tied pooled AMI and PAI averages import with shared competition rank 1');
 
 $makeRawWingAssessmentSheet = static function (string $name, callable $scoreForSquadron): array {
     $rows = [['row_number' => 1, 'cells' => [0 => 'Unit', 1 => 'Score']]];
@@ -174,16 +174,14 @@ foreach (['ami', 'pai'] as $key) {
 }
 opaApplyImportPreview($db, $tiedImportDraftId, $pooledCategoryPreview, 'assessment-spotchecks.xlsx', hash('sha256', 'assessment-spotchecks'), 'test-admin');
 $tiedRankCheck = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
-$tiedRanksCleared = true;
-$tiedRankDebug = [];
+$tiedRanksApplied = true;
 foreach (['ami' => 88.0, 'pai' => 90.0] as $key => $expectedScore) {
     $tiedRankCheck->execute([$tiedImportDraftId, (int)$categoryByKey[$key]['id']]);
     $saved = $tiedRankCheck->fetch(PDO::FETCH_ASSOC);
-    $tiedRankDebug[$key] = $saved;
-    if (!$saved || $saved['category_rank'] !== null || abs((float)$saved['category_score'] - $expectedScore) > 0.000001) $tiedRanksCleared = false;
+    if (!$saved || (int)$saved['category_rank'] !== 1 || abs((float)$saved['category_score'] - $expectedScore) > 0.000001) $tiedRanksApplied = false;
 }
-check($tiedRanksCleared,
-    'applying tied pooled AMI and PAI imports clears inherited ranks instead of retaining stale rankings');
+check($tiedRanksApplied,
+    'applying tied pooled AMI and PAI imports preserves shared competition ranks instead of clearing or retaining stale ranks');
 $nmfMarchingApplied = $db->prepare('SELECT category_rank,category_score FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=10');
 $nmfMarchingApplied->execute([$tiedImportDraftId, (int)$categoryByKey['nmfmarching']['id']]);
 $nmfMarchingAppliedRow = $nmfMarchingApplied->fetch(PDO::FETCH_ASSOC);
