@@ -904,7 +904,7 @@ function opaParseSquadronIdentifier($value): ?int {
     if ($value === '') return null;
     if (preg_match('/^\d{1,2}$/', $value)) return (int)$value;
     // Raw Group 1 exports use CS01-CS10 unit identifiers.
-    if (preg_match('/^CS0*(\\d{1,2})$/i', $value, $match)) return (int)$match[1];
+    if (preg_match('/^CS0*(\\d{1,2})(?:\\b|[\\s_-])/i', $value, $match)) return (int)$match[1];
     if (preg_match('/(?:squadron|sq)\s*#?\s*0*(\d{1,2})\b/i', $value, $match)) return (int)$match[1];
     if (preg_match('/\b0*(\d{1,2})(?:st|nd|rd|th)?\s+(?:squadron|sq)\b/i', $value, $match)) return (int)$match[1];
     return null;
@@ -918,6 +918,15 @@ function opaParseNumericValue($value): ?float {
     $text = preg_replace('/(st|nd|rd|th)$/i', '', $text) ?? $text;
     if (!is_numeric(rtrim($text, '%'))) return null;
     return (float)rtrim($text, '%');
+}
+
+/** Scores representing non-participation are never included in an average. */
+function opaIsExcludedScoreValue($value): bool {
+    if ($value === null) return true;
+    $text = strtoupper(trim((string)$value));
+    if ($text === '' || preg_match('/\\b(EXCUSED|EXEMPT|ABSENT|N\\/A|NA)\\b/', $text)) return true;
+    $numeric = opaParseNumericValue($value);
+    return $numeric === null || abs($numeric) < 0.0000001 || abs($numeric + 500.0) < 0.0000001;
 }
 
 function opaMatchCategory(string $label, array $categories): ?array {
@@ -1211,7 +1220,7 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
     $groupWingRanks=[];
     foreach($overallWing['ranks'] as $sid=>$rank)if((int)$sid<=10)$groupWingRanks[(int)$sid]=(int)$rank;
     if($overallWing['coverage']!==40)$warnings[]='Overall wing ranking requires all 40 squadrons to have averages in all five scored categories; '.$overallWing['coverage'].' of 40 currently qualify.';
-    return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified,'wing_counts'=>$wingCounts,'wing_scores'=>$allCategoryScores,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage']];
+    return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified,'wing_counts'=>$wingCounts,'wing_scores'=>$allCategoryScores,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage'],'scoring_algorithm_version'=>2];
 }
 
 /**
