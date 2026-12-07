@@ -422,7 +422,12 @@ $provenanceStmt->execute([$provenanceDraftId, (int)$amiCategory['id']]);
 $provenance = $provenanceStmt->fetch(PDO::FETCH_ASSOC);
 $provenanceRank = $db->prepare('SELECT source_rank FROM scoring_draft_scores WHERE draft_id=? AND category_id=? AND squadron_id=1');
 $provenanceRank->execute([$provenanceDraftId, (int)$amiCategory['id']]);
-check($provenance['rank_source'] === 'import' && $provenance['score_source'] === 'manual' && (int)$provenanceRank->fetchColumn() === 14, 'draft imports store a wing rank without duplicating the category percentage');
+$provenanceWingMap = $db->prepare('SELECT overall_wing_ranks FROM scoring_drafts WHERE id=?');
+$provenanceWingMap->execute([$provenanceDraftId]);
+check($provenance['rank_source'] === 'import' && $provenance['score_source'] === 'manual'
+    && (int)$provenanceRank->fetchColumn() === 14
+    && $provenanceWingMap->fetchColumn() === '{}',
+    'draft imports store one wing rank and clear inherited overall wing rank when a full wing dataset is absent');
 
 
 
@@ -746,9 +751,12 @@ check((int)$correctedAmi['category_rank'] === (int)$correctionSubmitted['ami'][1
     && abs((float)$correctedAmi['category_score'] - (float)$correctionSubmitted['ami'][1]['score']) < 0.000001
     && (float)$correctedAmi['category_points'] === 11.0 - (float)$correctionSubmitted['ami'][1]['rank'],
     'published correction updates category rank, score, and points');
+$correctedWingRankStmt = $db->prepare('SELECT wing_rank FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=1');
+$correctedWingRankStmt->execute([$firstPublicationId]);
 check(abs($correctedOpa - $expectedCorrectedOpa) < 0.000001
-    && abs($secondPublicationPreviousOpa - $correctedOpa) < 0.000001,
-    'published correction recalculates OPA and later publication movement baselines');
+    && abs($secondPublicationPreviousOpa - $correctedOpa) < 0.000001
+    && $correctedWingRankStmt->fetchColumn() === null,
+    'published correction recalculates overall percentage and Group 1 movement, and invalidates a wing rank no longer supported by the source workbook');
 $auditEditStmt = $db->prepare("SELECT operation,reason,performed_by FROM scoring_publication_corrections WHERE publication_id=? ORDER BY id DESC LIMIT 1");
 $auditEditStmt->execute([$firstPublicationId]);
 $auditEdit = $auditEditStmt->fetch(PDO::FETCH_ASSOC);
