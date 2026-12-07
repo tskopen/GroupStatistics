@@ -366,7 +366,7 @@ function opaH($value): string {
             <p><strong>Categories affected:</strong> <?php echo opaH(implode(', ', $pendingImport['categories'] ?? [])); ?></p>
             <div class="score-table-wrap">
                 <table class="score-table">
-                    <thead><tr><th>Category</th><th>Squadron</th><th>Group 1 Rank</th><th>Percentage Score</th><th>Wing Score</th><th>Wing Rank</th><th>Raw Measurement</th></tr></thead>
+                    <thead><tr><th>Category</th><th>Squadron</th><th>Group 1 Rank</th><th>Average %</th><th>Wing Rank</th><th>Raw Measurement</th></tr></thead>
                     <tbody>
                     <?php foreach (($pendingImport['preview']['records'] ?? []) as $categoryId => $records): ?>
                         <?php $previewCategoryName='Category '.$categoryId; foreach ($categories as $cat) if ((int)$cat['id']===(int)$categoryId) $previewCategoryName=$cat['display_name']; ?>
@@ -376,7 +376,6 @@ function opaH($value): string {
                             <td><?php echo (int)$previewRecord['squadron_id']; ?></td>
                             <td><?php echo $previewRecord['category_rank']===null?'Needs entry':(int)$previewRecord['category_rank']; ?></td>
                             <td><?php echo $previewRecord['category_score']===null?'Not supplied':number_format((float)$previewRecord['category_score'], 2, '.', '').'%'; ?></td>
-                            <td><?php echo ($previewRecord['wing_score'] ?? null)===null?'—':number_format((float)$previewRecord['wing_score'], 2, '.', '').'%'; ?></td>
                             <td><?php echo $previewRecord['source_rank']===null?'—':'#'.(int)$previewRecord['source_rank']; ?></td>
                             <td><?php echo $previewRecord['source_measurement']===null?'—':opaH($previewRecord['source_measurement']); ?></td>
                         </tr>
@@ -414,7 +413,7 @@ function opaH($value): string {
                 </summary>
                 <div class="score-category-content">
                     <div class="score-inline" style="margin-bottom:10px"><button class="score-btn secondary score-recalculate" type="button" data-category-id="<?php echo $categoryId; ?>">Recalculate ranks from percentage scores</button><span class="score-note">Requires all ten scores and a configured higher/lower ranking direction. Ties need manual resolution.</span></div>
-                    <p class="score-note">Wing rank is the squadron’s imported overall standing for this category; Group 1 rank below is the squadron’s rank within this group.</p>
+                    <p class="score-note">Wing rank is this category’s standing across the wing; Group 1 rank below is this category’s standing within CS01–CS10. Each row stores one percentage average, not a separate wing percentage.</p>
                     <div class="score-table-wrap">
                         <table class="score-table">
                             <thead><tr><th>Squadron</th><th>Group 1 Rank</th><th>Rank Source</th><th>Category Score</th><th>Score Source</th><th>Category Points</th></tr></thead>
@@ -424,8 +423,7 @@ function opaH($value): string {
                                     <td>
                                         <?php if (!empty($squadron['icon_filename'])): ?><img class="score-icon" src="<?php echo opaH(iconUrl($squadron['icon_filename'])); ?>" alt=""><?php endif; ?>
                                         <strong><?php echo $sid; ?> · <?php echo opaH($squadron['name']); ?></strong>
-                                        <?php if (($record['wing_score']??null)!==null): ?><div class="score-source">Wing score: <?php echo number_format((float)$record['wing_score'], 2); ?>%</div><?php endif; ?>
-                                        <?php if (($record['source_rank']??null)!==null): ?><div class="score-source">Imported wing rank: #<?php echo (int)$record['source_rank']; ?></div><?php endif; ?>
+                                        <?php if (($record['source_rank']??null)!==null): ?><div class="score-source">Wing category rank: #<?php echo (int)$record['source_rank']; ?></div><?php endif; ?>
                                     </td>
                                     <td><input class="score-input category-rank-input" data-category-id="<?php echo $categoryId; ?>" data-squadron-id="<?php echo $sid; ?>" name="scores[<?php echo $categoryId; ?>][<?php echo $sid; ?>][rank]" type="number" min="1" max="10" step="1" value="<?php echo ($record['category_rank']??null)!==null ? (int)$record['category_rank'] : ''; ?>" placeholder="1–10" aria-label="Squadron <?php echo $sid; ?> <?php echo opaH($category['display_name']); ?> rank"></td>
                                     <td><span class="score-tag <?php echo $rankSource==='import'?'import':($rankSource==='modified'?'modified':''); ?>"><?php echo $rankSource==='import'?'Excel import':($rankSource==='modified'?'Modified after import':'Manual'); ?></span></td>
@@ -450,10 +448,10 @@ function opaH($value): string {
     <div class="score-columns">
         <section class="score-card score-preview">
             <h2>Projected OPA Leaderboard</h2>
-            <p class="score-note">OPA formula: (SAMI percentage score × 0.25) + (AMI percentage score × 0.25) + (PAI percentage score × 0.05) + (Commissioning Education percentage score × 0.75) + (Knowledge Testing percentage score × 0.75). Each percentage score is multiplied by its configured Military weight and the weighted contributions are summed. Incomplete rows remain unranked until completed.</p>
+            <p class="score-note">Overall percentage = the arithmetic average of the five scored category averages (SAMI, AMI, PAI, Commissioning Education, and Knowledge Testing). Group rank compares that percentage across CS01–CS10; wing rank compares that same percentage across CS01–CS40. Incomplete rows remain unranked until completed.</p>
             <div class="score-table-wrap">
                 <table class="score-table" id="projected-table">
-                    <thead><tr><th>Projected Rank</th><th>Squadron</th><th>Projected OPA</th><th>Completeness</th></tr></thead>
+                    <thead><tr><th>Projected Rank</th><th>Squadron</th><th>Projected Overall %</th><th>Completeness</th></tr></thead>
                     <tbody>
                     <?php foreach ($projected as $entry): ?>
                         <tr data-squadron-id="<?php echo (int)$entry['squadron_id']; ?>" data-opa="<?php echo $entry['opa']===null?'':opaH($entry['opa']); ?>">
@@ -604,7 +602,7 @@ function opaH($value): string {
     const tableBody = document.querySelector('#projected-table tbody');
     function calculate() {
         const bySquadron = {};
-        for (let id = 1; id <= 10; id++) bySquadron[id] = { weightedTotal: 0, weightTotal: 0, complete: true };
+        for (let id = 1; id <= 10; id++) bySquadron[id] = { scoreTotal: 0, scoreCount: 0, complete: true };
         categoryIds.forEach(function (categoryId) {
             for (let id = 1; id <= 10; id++) {
                 const rankInput = document.querySelector('.category-rank-input[data-category-id="' + categoryId + '"][data-squadron-id="' + id + '"]');
@@ -617,15 +615,15 @@ function opaH($value): string {
                 const weight = Number(categoryWeights[categoryId] || 0);
                 if (weight > 0) {
                     if (score === null || !Number.isFinite(score) || score < 0 || score > 100) bySquadron[id].complete = false;
-                    else { bySquadron[id].weightedTotal += score * weight; bySquadron[id].weightTotal += weight; }
+                    else { bySquadron[id].scoreTotal += score; bySquadron[id].scoreCount += 1; }
                 }
             }
         });
         const rows = [];
         for (let id = 1; id <= 10; id++) {
             const item = bySquadron[id];
-            const complete = item.complete && item.weightTotal > 0;
-            rows.push({ id: id, opa: complete ? item.weightedTotal : null, complete: complete });
+            const complete = item.complete && item.scoreCount === 5;
+            rows.push({ id: id, opa: complete ? item.scoreTotal / item.scoreCount : null, complete: complete });
         }
         rows.sort(function (a,b) {
             if (a.opa === null && b.opa === null) return a.id-b.id;
@@ -646,7 +644,7 @@ function opaH($value): string {
                 if (prior === null || Math.abs(item.opa-prior) >= 0.0000001) { rank=index+1; prior=item.opa; }
                 row.dataset.opa = String(item.opa);
                 row.querySelector('.projected-rank').textContent = '#' + rank;
-                row.querySelector('.projected-opa').textContent = item.opa.toFixed(2);
+                row.querySelector('.projected-opa').textContent = item.opa.toFixed(2) + '%';
                 row.cells[3].textContent = 'Complete';
             }
             tableBody.appendChild(row);
