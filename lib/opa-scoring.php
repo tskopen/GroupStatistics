@@ -1153,7 +1153,7 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
                 if (abs((float)$ordered[$i-1]['category_score']-(float)$ordered[$i]['category_score'])<0.0000001) {$tie=true;break;}
             }
             if ($tie) {
-                $warnings[] = $cat['display_name'] . ': tied Group 1 pooled averages; Group 1 ranks left blank for manual resolution.';
+                $warnings[] = $cat['display_name'] . ': tied pooled averages among Group 1 squadrons; Group 1 ranks left blank for manual resolution.';
                 foreach ($categoryRecords as &$record) $record['clear_rank'] = true;
                 unset($record);
             } else {
