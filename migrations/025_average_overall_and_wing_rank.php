@@ -13,7 +13,6 @@ return static function(PDO $db):void{
  $weights=[];foreach($db->query('SELECT category_key,military_weight FROM scoring_categories')->fetchAll(PDO::FETCH_ASSOC) as $row)if((float)$row['military_weight']>0)$weights[(string)$row['category_key']]=true;
  if(count($weights)!==5)throw new RuntimeException('Migration 025 requires exactly five scored categories.');
  $ids=$db->query('SELECT id FROM scoring_publications ORDER BY id ASC')->fetchAll(PDO::FETCH_COLUMN);if(!$ids)return;
- $db->beginTransaction();
  try{
   foreach(['scoringpublications','scoringpublicationscores','scoringpublicationsquadrons'] as $key){$db->exec('DROP TRIGGER IF EXISTS trg_'.$key.'_no_update');$db->exec('DROP TRIGGER IF EXISTS trg_'.$key.'_no_delete');}
   $prevCats=[];$prevSquads=[];
@@ -39,6 +38,5 @@ return static function(PDO $db):void{
   }
   $tables=['scoringpublications'=>'scoring_publications','scoringpublicationscores'=>'scoring_publication_scores','scoringpublicationsquadrons'=>'scoring_publication_squadrons'];
   foreach($tables as $key=>$table){$db->exec("CREATE TRIGGER IF NOT EXISTS trg_{$key}_no_update BEFORE UPDATE ON {$table} BEGIN SELECT RAISE(ABORT, 'Published scoring snapshots are immutable'); END");$db->exec("CREATE TRIGGER IF NOT EXISTS trg_{$key}_no_delete BEFORE DELETE ON {$table} BEGIN SELECT RAISE(ABORT, 'Published scoring snapshots are immutable'); END");}
-  $db->commit();
- }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+ }catch(Throwable $e){throw $e;}
 };
