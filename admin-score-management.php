@@ -418,7 +418,7 @@ function opaH($value): string {
                     <span class="score-tag <?php echo opaH($categoryStatus); ?>"><?php echo $categoryStatus === 'unchanged' ? 'No change · prior values retained' : ($categoryStatus === 'updated' ? 'Updated in this draft' : ($categoryStatus === 'new' ? 'New category · values required' : 'Initial entry required')); ?></span>
                 </summary>
                 <div class="score-category-content">
-                    <div class="score-inline" style="margin-bottom:10px"><button class="score-btn secondary score-recalculate" type="button" data-category-id="<?php echo $categoryId; ?>">Recalculate ranks from percentage scores</button><span class="score-note">Requires all ten scores and a configured higher/lower ranking direction. Ties need manual resolution.</span></div>
+                    <div class="score-inline" style="margin-bottom:10px"><button class="score-btn secondary score-recalculate" type="button" data-category-id="<?php echo $categoryId; ?>">Recalculate ranks from percentage scores</button><span class="score-note">Requires all ten scores and a configured higher/lower ranking direction. Equal scores receive shared competition ranks (1, 1, 3).</span></div>
                     <p class="score-note">Wing rank is this category’s standing across the wing; Group 1 rank below is this category’s standing within CS01–CS10. Each row stores one percentage average, not a separate wing percentage.</p>
                     <div class="score-table-wrap">
                         <table class="score-table">
