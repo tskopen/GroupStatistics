@@ -38,3 +38,4 @@ Migrations are transactional. A failed migration is rolled back and is retried o
 - `023_nmf_marching_tracking.php` — adds NMF Marching as a separate, zero-weight category for change tracking without changing OPA.
 - `024_wing_score_imports.php` — persists imported per-squadron wing averages and audited reimports into historical OPA publications.
 - `026_persist_wing_averages.php` — retains all 40 squadron category averages per publication so partial historical imports can recalculate overall wing ranks.
+- `027_replayable_import_sources.php` — retains parsed Excel source rows and scoring-algorithm versions so imported results can be recalculated after scoring logic changes.
