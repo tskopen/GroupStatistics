@@ -1385,12 +1385,25 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
             $rankValues = array_filter(array_column($categoryRecords, 'source_rank'), static fn($v) => $v !== null);
 
             if (count($rankValues) === 10 && $hasAllTen) {
-                // Preserve source competition ranks exactly, including ties (e.g. 1, 1, 3).
-                foreach ($categoryRecords as $record) {
-                    $categoryRecords[$record['squadron_id']]['category_rank'] = (int)$record['source_rank'];
+                // Source ranks may be wing-wide (1–40). Re-rank only the ten Group 1
+                // squadrons while preserving ties as competition ranks (1, 1, 3).
+                $ordered = array_values($categoryRecords);
+                usort($ordered, static function ($a, $b) {
+                    $comparison = (int)$a['source_rank'] <=> (int)$b['source_rank'];
+                    return $comparison !== 0 ? $comparison : ((int)$a['squadron_id'] <=> (int)$b['squadron_id']);
+                });
+                $competitionRank = 0;
+                $previousSourceRank = null;
+                foreach ($ordered as $index => $record) {
+                    $sourceRank = (int)$record['source_rank'];
+                    if ($previousSourceRank === null || $sourceRank !== $previousSourceRank) {
+                        $competitionRank = $index + 1;
+                    }
+                    $categoryRecords[$record['squadron_id']]['category_rank'] = $competitionRank;
+                    $previousSourceRank = $sourceRank;
                 }
                 if (count(array_unique($rankValues)) < 10) {
-                    $warnings[] = $category['display_name'] . ': tied source rankings were imported as competition ranks; equal ranks receive equal category points.';
+                    $warnings[] = $category['display_name'] . ': tied source rankings were converted to Group 1 competition ranks; equal source ranks share points.';
                 }
             } elseif ($hasAllTen && in_array($category['ranking_direction'], ['higher', 'lower'], true)) {
                 $basisKey = 'category_score';
