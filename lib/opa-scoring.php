@@ -129,13 +129,15 @@ function opaRecalculateDraftRanks(PDO $db, int $draftId, int $categoryId): void 
         if ($comparison === 0) return (int)$a['squadron_id'] <=> (int)$b['squadron_id'];
         return $direction === 'higher' ? -$comparison : $comparison;
     });
-    for ($index = 1; $index < count($rows); $index++) {
-        if (abs((float)$rows[$index - 1]['category_score'] - (float)$rows[$index]['category_score']) < 0.0000001) {
-            throw new RuntimeException($category['display_name'] . ': tied percentage scores require manual rank resolution; automatic unique rankings were not applied.');
-        }
-    }
+    // Competition ranking preserves genuine ties: 1, 1, 3 (not an arbitrary 1, 2, 3).
     $update = $db->prepare("UPDATE scoring_draft_scores SET category_rank=?,rank_source=CASE WHEN rank_source IN ('import','modified') THEN 'modified' ELSE 'manual' END,entry_source=CASE WHEN entry_source IN ('import','modified') THEN 'modified' ELSE 'manual' END,updated_at=? WHERE draft_id=? AND category_id=? AND squadron_id=?");
-    foreach ($rows as $index => $row) $update->execute([$index + 1, opaNow(), $draftId, $categoryId, (int)$row['squadron_id']]);
+    $rank = 0; $previousScore = null;
+    foreach ($rows as $index => $row) {
+        $score = (float)$row['category_score'];
+        if ($previousScore === null || abs($score - $previousScore) >= 0.0000001) $rank = $index + 1;
+        $update->execute([$rank, opaNow(), $draftId, $categoryId, (int)$row['squadron_id']]);
+        $previousScore = $score;
+    }
 }
 
 function opaGetDraftPreview(PDO $db, int $draftId): array {
@@ -214,10 +216,30 @@ function opaValidateDraft(PDO $db, int $draftId): array {
             $weighted = (float)($category['military_weight'] ?? 0) > 0;
             if ($weighted && $rank === null) $errors[] = $category['display_name'] . ': Squadron ' . $sid . ' is missing a rank.';
             elseif ($rank !== null && ($rank < 1 || $rank > 10)) $errors[] = $category['display_name'] . ': Squadron ' . $sid . ' rank must be between 1 and 10.';
-            elseif ($weighted && isset($seenRanks[$rank])) $errors[] = $category['display_name'] . ': rank ' . $rank . ' is assigned to more than one squadron.';
-            elseif ($rank !== null) $seenRanks[$rank] = $sid;
+            elseif ($rank !== null) $seenRanks[$rank][] = ['squadron_id'=>$sid,'score'=>$score];
             if ($weighted && ($score === null || $score < 0 || $score > 100)) $errors[] = $category['display_name'] . ': Squadron ' . $sid . ' needs a percentage score from 0–100.';
             if ($weighted && $score !== null && $rank !== null) $rankScoreRows[] = ['rank' => $rank, 'score' => $score];
+        }
+        if ($weighted) {
+            $rankByScore = [];
+            foreach ($rankScoreRows as $rankScore) {
+                $scoreKey = number_format((float)$rankScore['score'], 7, '.', '');
+                if (isset($rankByScore[$scoreKey]) && $rankByScore[$scoreKey] !== (int)$rankScore['rank']) {
+                    $errors[] = $category['display_name'] . ': squadrons with tied percentage scores must share the same competition rank.';
+                    break;
+                }
+                $rankByScore[$scoreKey] = (int)$rankScore['rank'];
+            }
+            foreach ($seenRanks as $rankValue => $members) {
+                if (count($members) < 2) continue;
+                $firstScore = $members[0]['score'];
+                foreach ($members as $member) {
+                    if ($firstScore === null || $member['score'] === null || abs($member['score'] - $firstScore) >= 0.0000001) {
+                        $errors[] = $category['display_name'] . ': duplicate rank #' . $rankValue . ' is only valid when all tied squadrons have the same percentage score.';
+                        break;
+                    }
+                }
+            }
         }
         if (count($rankScoreRows) === 10 && in_array($category['ranking_direction'], ['higher', 'lower'], true)) {
             usort($rankScoreRows, static fn($a, $b) => $a['rank'] <=> $b['rank']);
@@ -1200,13 +1222,14 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
             for ($i=1; $i<count($ordered); $i++) {
                 if (abs((float)$ordered[$i-1]['category_score']-(float)$ordered[$i]['category_score'])<0.0000001) {$tie=true;break;}
             }
-            if ($tie) {
-                $warnings[] = $cat['display_name'] . ': tied pooled averages among Group 1 squadrons; Group 1 ranks left blank for manual resolution.';
-                foreach ($categoryRecords as &$record) $record['clear_rank'] = true;
-                unset($record);
-            } else {
-                foreach ($ordered as $i=>$row) $categoryRecords[$row['squadron_id']]['category_rank'] = $i+1;
+            $competitionRank = 0; $previousScore = null;
+            foreach ($ordered as $i=>$row) {
+                $score = (float)$row['category_score'];
+                if ($previousScore === null || abs($score - $previousScore) >= 0.0000001) $competitionRank = $i + 1;
+                $categoryRecords[$row['squadron_id']]['category_rank'] = $competitionRank;
+                $previousScore = $score;
             }
+            if ($tie) $warnings[] = $cat['display_name'] . ': tied pooled averages were imported with competition ranks; equal ranks receive equal category points.';
         } elseif (count($categoryRecords) !== 10) {
             $warnings[] = $cat['display_name'] . ': Group 1 raw scores found for ' . count($categoryRecords) . ' of ten squadrons; Group 1 ranks not inferred.';
         } else {
@@ -1362,13 +1385,12 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
             $rankValues = array_filter(array_column($categoryRecords, 'source_rank'), static fn($v) => $v !== null);
 
             if (count($rankValues) === 10 && $hasAllTen) {
-                $counts = array_count_values($rankValues);
-                if (max($counts) > 1) {
-                    $warnings[] = $category['display_name'] . ': tied source rankings were found among Squadrons 1–10. Percentage scores were imported, but Group 1 ranks were left blank for manual review.';
-                } else {
-                    $ordered = array_values($categoryRecords);
-                    usort($ordered, static fn($a, $b) => $a['source_rank'] <=> $b['source_rank']);
-                    foreach ($ordered as $index => $record) $categoryRecords[$record['squadron_id']]['category_rank'] = $index + 1;
+                // Preserve source competition ranks exactly, including ties (e.g. 1, 1, 3).
+                foreach ($categoryRecords as $record) {
+                    $categoryRecords[$record['squadron_id']]['category_rank'] = (int)$record['source_rank'];
+                }
+                if (count(array_unique($rankValues)) < 10) {
+                    $warnings[] = $category['display_name'] . ': tied source rankings were imported as competition ranks; equal ranks receive equal category points.';
                 }
             } elseif ($hasAllTen && in_array($category['ranking_direction'], ['higher', 'lower'], true)) {
                 $basisKey = 'category_score';
@@ -1377,16 +1399,20 @@ function opaBuildImportPreview(array $sheets, array $categories): array {
                 if (count($numericValues) === 10) {
                     $normalized = array_map(static fn($v) => (string)(float)$v, $numericValues);
                     $counts = array_count_values($normalized);
-                    if (max($counts) > 1) {
-                        $warnings[] = $category['display_name'] . ': tied performance values were found among Squadrons 1–10. Group 1 ranks were left blank for manual review.';
-                    } else {
-                        $ordered = array_values($categoryRecords);
-                        usort($ordered, static function ($a, $b) use ($category, $basisKey) {
-                            $comparison = (float)$a[$basisKey] <=> (float)$b[$basisKey];
-                            return $category['ranking_direction'] === 'higher' ? -$comparison : $comparison;
-                        });
-                        foreach ($ordered as $index => $record) $categoryRecords[$record['squadron_id']]['category_rank'] = $index + 1;
+                    $ordered = array_values($categoryRecords);
+                    usort($ordered, static function ($a, $b) use ($category, $basisKey) {
+                        $comparison = (float)$a[$basisKey] <=> (float)$b[$basisKey];
+                        if (abs($comparison) < 0.0000001) return (int)$a['squadron_id'] <=> (int)$b['squadron_id'];
+                        return $category['ranking_direction'] === 'higher' ? -$comparison : $comparison;
+                    });
+                    $competitionRank = 0; $previousValue = null;
+                    foreach ($ordered as $index => $record) {
+                        $value = (float)$record[$basisKey];
+                        if ($previousValue === null || abs($value - $previousValue) >= 0.0000001) $competitionRank = $index + 1;
+                        $categoryRecords[$record['squadron_id']]['category_rank'] = $competitionRank;
+                        $previousValue = $value;
                     }
+                    if (count($counts) < 10) $warnings[] = $category['display_name'] . ': tied performance values were imported with competition ranks; equal ranks receive equal category points.';
                 } else {
                     $warnings[] = $category['display_name'] . ': performance measurements were incomplete or non-numeric, so ranks were not inferred.';
                 }
@@ -1529,10 +1555,25 @@ function opaValidateHistoricalPublicationImport(PDO $db,int $publicationId,array
             if(!$row){$errors[]=$category['display_name'].': Squadron '.$sid.' is missing.';continue;}
             $score=$row['category_score']??null;$rank=$row['category_rank']??null;
             if($score===null||!is_numeric($score)||!is_finite((float)$score)||(float)$score<0||(float)$score>100)$errors[]=$category['display_name'].': Squadron '.$sid.' needs a valid average.';
-            if($rank===null||!is_numeric($rank)||(int)$rank<1||(int)$rank>10||floor((float)$rank)!=(float)$rank)$errors[]=$category['display_name'].': Squadron '.$sid.' needs a Group 1 rank; resolve tied averages before importing.';
-            elseif(isset($seen[(int)$rank]))$errors[]=$category['display_name'].': duplicate Group 1 rank #'.(int)$rank.'.';else $seen[(int)$rank]=true;
+            if($rank===null||!is_numeric($rank)||(int)$rank<1||(int)$rank>10||floor((float)$rank)!=(float)$rank)$errors[]=$category['display_name'].': Squadron '.$sid.' needs a Group 1 rank.';
+            else {
+                $rankInt=(int)$rank;
+                if(isset($seen[$rankInt]) && abs((float)$seen[$rankInt]-(float)$score)>=0.0000001)$errors[]=$category['display_name'].': duplicate Group 1 rank #'.$rankInt.' is only valid for equal percentage scores.';
+                else $seen[$rankInt]=(float)$score;
+            }
         }
-        if(count($seen)!==10)$errors[]=$category['display_name'].': Group 1 ranks must cover 1–10 exactly once.';
+        if(count($seen)<1)$errors[]=$category['display_name'].': no valid Group 1 ranks were supplied.';
+        $rankByScore=[];
+        foreach(range(1,10) as $sid){
+            $row=$rows[$sid]??$rows[(string)$sid]??null;if(!$row)continue;
+            $score=(float)$row['category_score'];$rank=(int)$row['category_rank'];
+            $scoreKey=number_format($score,7,'.','');
+            if(isset($rankByScore[$scoreKey]) && $rankByScore[$scoreKey]!==$rank){
+                $errors[]=$category['display_name'].': squadrons with tied percentage scores must share the same competition rank.';
+                break;
+            }
+            $rankByScore[$scoreKey]=$rank;
+        }
     }
     if(!$records)$errors[]='The workbook did not contain any category averages that match this publication.';
 
@@ -1872,10 +1913,10 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
                 if ($score === false || !is_finite((float)$score) || $score < 0 || $score > 100) {
                     throw new RuntimeException($category['category_name'] . ': Squadron ' . $squadronId . ' score must be between 0–100%.');
                 }
-                if (isset($ranks[$rank])) {
-                    throw new RuntimeException($category['category_name'] . ': each squadron must have a unique rank from 1–10.');
+                if (isset($ranks[$rank]) && abs((float)$ranks[$rank] - (float)$score) >= 0.0000001) {
+                    throw new RuntimeException($category['category_name'] . ': duplicate ranks are allowed only for equal percentage scores.');
                 }
-                $ranks[$rank] = true;
+                $ranks[$rank] = (float)$score;
                 if (isset($scoredKeys[$key]) && abs((float)$existing['category_score'] - (float)$score) > 0.0000001) {
                     $overallScoreChanged = true;
                 }
@@ -1891,8 +1932,19 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
                     'category_score' => (float)$score,
                 ];
             }
-            if (count($category['rows']) !== 10 || count($ranks) !== 10) {
-                throw new RuntimeException($category['category_name'] . ': all ten Group 1 squadrons need unique ranks and scores.');
+            if (count($category['rows']) !== 10 || count($ranks) < 1) {
+                throw new RuntimeException($category['category_name'] . ': all ten Group 1 squadrons need valid ranks and scores.');
+            }
+            $rankByScore = [];
+            foreach ($category['rows'] as $squadronId => $existing) {
+                $input = $submitted[$key][$squadronId] ?? [];
+                $rank = (int)($input['rank'] ?? 0);
+                $score = (float)($input['score'] ?? 0);
+                $scoreKey = number_format($score, 7, '.', '');
+                if (isset($rankByScore[$scoreKey]) && $rankByScore[$scoreKey] !== $rank) {
+                    throw new RuntimeException($category['category_name'] . ': squadrons with tied percentage scores must share the same competition rank.');
+                }
+                $rankByScore[$scoreKey] = $rank;
             }
         }
         if (!$updates) throw new RuntimeException('The publication has no editable category records.');
