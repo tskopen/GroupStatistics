@@ -1794,10 +1794,17 @@ function opaRecalculatePublicationSnapshots(PDO $db): void {
             if ($squadronId < 1 || $squadronId > 10 || $rank < 1 || $rank > 10 || !is_finite($score) || $score < 0 || $score > 100) {
                 throw new RuntimeException('Publication #' . $publicationId . ' contains invalid values and cannot be recalculated safely.');
             }
-            if (isset($categories[$categoryKey]['ranks'][$rank])) {
-                throw new RuntimeException('Publication #' . $publicationId . ', category ' . $row['category_name'] . ' has duplicate ranks.');
+            // Competition ranking permits duplicate ranks only for identical scores.
+            if (isset($categories[$categoryKey]['ranks'][$rank])
+                && abs((float)$categories[$categoryKey]['ranks'][$rank] - $score) >= 0.0000001) {
+                throw new RuntimeException('Publication #' . $publicationId . ', category ' . $row['category_name'] . ' has duplicate ranks with different percentage scores.');
             }
-            $categories[$categoryKey]['ranks'][$rank] = true;
+            if (isset($categories[$categoryKey]['scores'][$score])
+                && (int)$categories[$categoryKey]['scores'][$score] !== $rank) {
+                throw new RuntimeException('Publication #' . $publicationId . ', category ' . $row['category_name'] . ' assigns different ranks to tied percentage scores.');
+            }
+            $categories[$categoryKey]['ranks'][$rank] = $score;
+            $categories[$categoryKey]['scores'][$score] = $rank;
             $categories[$categoryKey]['rows'][$squadronId] = $row;
              $weight = (float)($militaryWeights[$categoryKey] ?? 0);
             if ($weight > 0) {
