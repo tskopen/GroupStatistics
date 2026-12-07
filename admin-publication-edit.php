@@ -21,9 +21,9 @@ function publicationEditH($value): string {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $action = (string)($_POST['action'] ?? '');
-        if ($action === 'preview_historical_wing_import') {
+        if ($action === 'preview_historical_reimport') {
             if ($publicationId < 1) throw new RuntimeException('Select a valid historical publication before uploading a workbook.');
-            unset($_SESSION['opa_historical_wing_import']);
+            unset($_SESSION['opa_historical_reimport']);
             if (!isset($_FILES['workbook']) || ($_FILES['workbook']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
                 throw new RuntimeException('Choose a valid .xlsx workbook to inspect.');
             }
@@ -35,23 +35,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $sheets = opaReadXlsxWorkbook($file['tmp_name']);
             $preview = opaBuildPooledAverageImportPreview($sheets, opaGetCategories($db, false), true);
             if (empty($preview['records'])) {
-                throw new RuntimeException(implode(' ', $preview['warnings']) ?: 'No historical wing score records were found in this workbook.');
+                throw new RuntimeException(implode(' ', $preview['warnings']) ?: 'No category averages were found in this workbook.');
             }
-            $_SESSION['opa_historical_wing_import'] = [
+            $_SESSION['opa_historical_reimport'] = [
                 'publication_id' => $publicationId,
                 'file_name' => basename((string)$file['name']),
                 'file_hash' => hash_file('sha256', $file['tmp_name']),
                 'preview' => $preview,
             ];
-            header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '#historical-wing-import');
+            header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '#historical-reimport');
             exit;
         }
-        if ($action === 'apply_historical_wing_import') {
-            $pending = $_SESSION['opa_historical_wing_import'] ?? null;
+        if ($action === 'apply_historical_reimport') {
+            $pending = $_SESSION['opa_historical_reimport'] ?? null;
             if (!$pending || (int)$pending['publication_id'] !== $publicationId) {
                 throw new RuntimeException('The historical import preview expired. Upload the workbook again.');
             }
-            $processed = opaApplyHistoricalWingImport(
+            $processed = opaApplyHistoricalPublicationImport(
                 $db,
                 $publicationId,
                 $pending['preview'],
@@ -60,8 +60,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (string)($_POST['import_reason'] ?? ''),
                 (string)($_SESSION['username'] ?? 'admin')
             );
-            unset($_SESSION['opa_historical_wing_import']);
-            header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '&wing_imported=' . $processed . '#historical-wing-import');
+            unset($_SESSION['opa_historical_reimport']);
+            header('Location: admin-publication-edit.php?publication_id=' . $publicationId . '&reimported=' . $processed . '#historical-reimport');
             exit;
         }
         if ($action === 'save_publication') {
@@ -101,10 +101,11 @@ $categories = $data['categories'] ?? [];
 $allImportCategories = opaGetCategories($db, false);
 $importCategoryNames = [];
 foreach ($allImportCategories as $importCategory) $importCategoryNames[(int)$importCategory['id']] = (string)$importCategory['display_name'];
-$pendingWingImport = $_SESSION['opa_historical_wing_import'] ?? null;
-if ($pendingWingImport && (int)$pendingWingImport['publication_id'] !== $publicationId) $pendingWingImport = null;
+$pendingReimport = $_SESSION['opa_historical_reimport'] ?? null;
+if ($pendingReimport && (int)$pendingReimport['publication_id'] !== $publicationId) $pendingReimport = null;
+$pendingReimportValidation = $pendingReimport ? opaValidateHistoricalPublicationImport($db, $publicationId, $pendingReimport['preview']) : null;
 $importHistory = $publication ? opaGetPublicationImportHistory($db, $publicationId) : []; 
-if (isset($_GET['wing_imported'])) $success = 'Restored wing scores and rankings for ' . (int)$_GET['wing_imported'] . ' historical category/squadron records.';
+if (isset($_GET['reimported'])) $success = 'Reimported ' . (int)$_GET['reimported'] . ' historical category/squadron averages and recalculated standings.';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -189,63 +190,70 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
         </section>
 
         <div class="pub-warning">
-            <strong>OPA calculation:</strong> OPA = (SAMI percentage score × 0.25) + (AMI percentage score × 0.25) + (PAI percentage score × 0.05) + (Commissioning Education percentage score × 0.75) + (Knowledge Testing percentage score × 0.75). Each percentage score is multiplied by its configured Military weight; weighted contributions are summed. The displayed OPA is a score, not a percentage. <strong>Correction impact:</strong> Saving changes this historical publication in place. OPA scores, overall ranks, category points, and period-to-period movement are recalculated for this publication and every later publication. The public leaderboard changes too when the latest publication is corrected.
+            <strong>Overall percentage:</strong> The five scored category averages (SAMI, AMI, PAI, Commissioning Education, and Knowledge Testing) are added and divided by five. The Group 1 overall rank is based on that percentage across CS01–CS10; the wing rank uses the same percentage across CS01–CS40. <strong>Correction impact:</strong> Reimporting a workbook replaces the imported category averages and rankings for that publication, then recalculates its overall percentage, Group 1 rank, and subsequent percentage/rank movement.
         </div>
-        <section class="pub-card" id="historical-wing-import">
-            <h2>Restore historical wing scores and rankings</h2>
-            <p class="pub-muted">Upload the Excel export for this publication period. The scraper calculates each category's average score for every squadron in the CS01–CS40 wing pool, then writes the wing score and wing-wide rank for CS01–CS10 to this publication. This operation does not change Group 1 category ranks, OPA scores, publication dates, or later publications.</p>
-            <form method="post" enctype="multipart/form-data" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-wing-import">
-                <input type="hidden" name="action" value="preview_historical_wing_import">
+        <section class="pub-card" id="historical-reimport">
+            <h2>Full historical Excel reimport</h2>
+            <p class="pub-muted">Upload the source workbook for this publication period. The importer recalculates category averages for CS01–CS40, Group 1 category ranks, each category's wing rank, and each squadron's overall wing rank. It replaces the publication's imported averages and recalculates the overall percentage, Group 1 standings, and later publication movement. All five scored categories must include complete data for all 40 squadrons; incomplete workbooks are rejected without changing the publication.</p>
+            <form method="post" enctype="multipart/form-data" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-reimport">
+                <input type="hidden" name="action" value="preview_historical_reimport">
                 <label class="pub-field">Historical Excel workbook (.xlsx)
                     <input type="file" name="workbook" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
                 </label>
-                <button class="pub-btn secondary" type="submit">Preview Historical Wing Import</button>
+                <button class="pub-btn secondary" type="submit">Preview Full Reimport</button>
             </form>
 
-            <?php if ($pendingWingImport): ?>
+            <?php if ($pendingReimport): ?>
                 <div class="pub-warning" style="margin-top:14px">
-                    <strong>Preview:</strong> <?php echo publicationEditH($pendingWingImport['file_name']); ?>
+                    <strong>Preview:</strong> <?php echo publicationEditH($pendingReimport['file_name']); ?>
                     <p><?php
                         $previewRecordCount = 0;
-                        foreach (($pendingWingImport['preview']['records'] ?? []) as $previewRows) $previewRecordCount += count($previewRows);
-                        echo (int)$previewRecordCount . ' Group 1 category/squadron wing-score records found. Only matching records already present in this publication will be updated.';
+                        foreach (($pendingReimport['preview']['records'] ?? []) as $previewRows) $previewRecordCount += count($previewRows);
+                        echo (int)$previewRecordCount . ' Group 1 category/squadron records found. The full scored-category averages and rankings will be replaced.';
                     ?></p>
                     <p><strong>Categories:</strong>
                         <?php
                             $names = [];
-                            foreach (array_keys($pendingWingImport['preview']['records'] ?? []) as $categoryId) $names[] = $importCategoryNames[(int)$categoryId] ?? ('Category ' . (int)$categoryId);
+                            foreach (array_keys($pendingReimport['preview']['records'] ?? []) as $categoryId) $names[] = $importCategoryNames[(int)$categoryId] ?? ('Category ' . (int)$categoryId);
                             echo publicationEditH(implode(', ', array_values(array_unique($names))));
                         ?>
                     </p>
                 </div>
                 <div class="pub-table-wrap">
                     <table class="pub-table">
-                        <thead><tr><th>Category</th><th>Squadron</th><th>Wing Score</th><th>Wing Rank</th></tr></thead>
+                        <thead><tr><th>Category</th><th>Squadron</th><th>Average %</th><th>Group 1 Rank</th><th>Category Wing Rank</th><th>Overall Wing Rank</th></tr></thead>
                         <tbody>
-                        <?php foreach (($pendingWingImport['preview']['records'] ?? []) as $categoryId => $previewRows): ?>
+                        <?php foreach (($pendingReimport['preview']['records'] ?? []) as $categoryId => $previewRows): ?>
                             <?php foreach ($previewRows as $previewRow): ?>
                                 <tr>
                                     <td><?php echo publicationEditH($importCategoryNames[(int)$categoryId] ?? ('Category ' . (int)$categoryId)); ?></td>
                                     <td><?php echo (int)$previewRow['squadron_id']; ?></td>
-                                    <td><?php $wingScore = $previewRow['wing_score'] ?? $previewRow['category_score'] ?? null; echo $wingScore === null ? '—' : number_format((float)$wingScore, 2) . '%'; ?></td>
+                                    <td><?php echo ($previewRow['category_score'] ?? null) === null ? '—' : number_format((float)$previewRow['category_score'], 2) . '%'; ?></td>
+                                    <td><?php echo ($previewRow['category_rank'] ?? null) === null ? '—' : '#' . (int)$previewRow['category_rank']; ?></td>
                                     <td><?php echo ($previewRow['source_rank'] ?? null) === null ? '—' : '#' . (int)$previewRow['source_rank']; ?></td>
+                                    <td><?php $overallWingRank = $pendingReimport['preview']['overall_wing_ranks'][(int)$previewRow['squadron_id']] ?? null; echo $overallWingRank === null ? '—' : '#' . (int)$overallWingRank; ?></td>
                                 </tr>
                             <?php endforeach; ?>
                         <?php endforeach; ?>
                         </tbody>
                     </table>
                 </div>
-                <?php if (!empty($pendingWingImport['preview']['warnings'])): ?>
-                    <strong>Validation notes</strong>
-                    <ul><?php foreach ($pendingWingImport['preview']['warnings'] as $warning): ?><li><?php echo publicationEditH($warning); ?></li><?php endforeach; ?></ul>
+                <?php if (!empty($pendingReimport['preview']['warnings'])): ?>
+                    <strong>Workbook notes</strong>
+                    <ul><?php foreach ($pendingReimport['preview']['warnings'] as $warning): ?><li><?php echo publicationEditH($warning); ?></li><?php endforeach; ?></ul>
                 <?php endif; ?>
-                <form method="post" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-wing-import"
-                    onsubmit="return confirm('Apply these wing scores and ranks only to this historical publication? Existing OPA category scores and ranks will remain unchanged.');">
-                    <input type="hidden" name="action" value="apply_historical_wing_import">
+                <?php if (!empty($pendingReimportValidation['errors'])): ?>
+                    <div class="pub-warning"><strong>Reimport blocked until corrected:</strong>
+                        <ul><?php foreach ($pendingReimportValidation['errors'] as $validationError): ?><li><?php echo publicationEditH($validationError); ?></li><?php endforeach; ?></ul>
+                    </div>
+                <?php endif; ?>
+                <form method="post" action="admin-publication-edit.php?publication_id=<?php echo $publicationId; ?>#historical-reimport"
+                    onsubmit="return confirm('Replace this publication’s imported category averages and rankings, then recalculate its overall percentage and all later movement values?');">
+                    <input type="hidden" name="action" value="apply_historical_reimport">
                     <label class="pub-field">Required audit reason
-                        <textarea name="import_reason" maxlength="240" rows="2" required placeholder="Identify the historical reporting period and why the wing data is being restored."></textarea>
+                        <textarea name="import_reason" maxlength="240" rows="2" required placeholder="Identify the reporting period and reason for the full reimport."></textarea>
                     </label>
-                    <button class="pub-btn" type="submit">Apply Wing Scores to This Publication</button>
+                    <button class="pub-btn" type="submit" <?php echo !empty($pendingReimportValidation['errors']) ? 'disabled' : ''; ?>>Apply Full Excel Reimport</button>
                 </form>
             <?php endif; ?>
         </section>
@@ -316,7 +324,7 @@ body { margin:0; background:var(--pub-page); color:var(--pub-ink); font-family:A
 
         <?php if ($importHistory): ?>
         <section class="pub-card">
-            <h2>Historical Excel Import Audit</h2>
+            <h2>Historical Excel Reimport Audit</h2>
             <?php foreach ($importHistory as $importAudit): ?>
                 <article class="pub-audit-item">
                     <strong><?php echo publicationEditH($importAudit['imported_at']); ?> · <?php echo publicationEditH($importAudit['imported_by']); ?></strong>
