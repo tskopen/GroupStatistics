@@ -1004,6 +1004,34 @@ check(!$partialValidation['errors'] && $partialImportCount === 10
     && $preservedWingBefore === $preservedWingAfter,
     'partial historical import updates only supplied categories and preserves omitted categories and existing overall wing ranks');
 
+// A one-category workbook must update only that category, preserve omitted
+// optional categories, and use saved 40-squadron averages to recalculate rank.
+$partialHistoricalSheets = [$makeRawWingAssessmentSheet('AMI 5', static fn($sid) => 88.0 - $sid)];
+$partialHistoricalPreview = opaBuildPooledAverageImportPreview($partialHistoricalSheets, opaGetCategories($db, false), true);
+$partialPublicationId = (int)$incompleteTrackingPublication['publication_id'];
+$partialValidation = opaValidateHistoricalPublicationImport($db, $partialPublicationId, $partialHistoricalPreview);
+$preservedSamiStmt = $db->prepare('SELECT category_score FROM scoring_publication_scores WHERE publication_id=? AND category_key=? AND squadron_id=1');
+$preservedSamiStmt->execute([$partialPublicationId, 'sami']);
+$preservedSamiBefore = (float)$preservedSamiStmt->fetchColumn();
+$preservedWingStmt = $db->prepare('SELECT wing_rank FROM scoring_publication_squadrons WHERE publication_id=? AND squadron_id=1');
+$preservedWingStmt->execute([$partialPublicationId]);
+$preservedWingBefore = $preservedWingStmt->fetchColumn();
+$partialImportCount = opaApplyHistoricalPublicationImport(
+    $db, $partialPublicationId, $partialHistoricalPreview, 'historical-ami-only.xlsx',
+    hash('sha256', 'historical-ami-only'), 'Update AMI only; other categories were not in this export', 'test-admin'
+);
+$preservedSamiStmt->execute([$partialPublicationId, 'sami']);
+$preservedSamiAfter = (float)$preservedSamiStmt->fetchColumn();
+$preservedWingStmt->execute([$partialPublicationId]);
+$preservedWingAfter = $preservedWingStmt->fetchColumn();
+$storedWingAverageCount = $db->prepare('SELECT COUNT(*) FROM scoring_publication_wing_averages WHERE publication_id=? AND category_key=?');
+$storedWingAverageCount->execute([$partialPublicationId, 'ami']);
+check(!$partialValidation['errors'] && $partialImportCount === 10
+    && abs($preservedSamiBefore - $preservedSamiAfter) < 0.000001
+    && $preservedWingBefore === $preservedWingAfter
+    && (int)$storedWingAverageCount->fetchColumn() === 40,
+    'partial historical import updates supplied category, preserves omitted categories, retains calculated overall wing rank, and persists all 40 averages');
+
 @unlink($dataDir.'/brackets.json.legacy.bak');
 @rmdir($dataDir);
 if($failures){fwrite(STDERR,"{$failures} test(s) failed.\n");exit(1);}echo "All tests passed.\n";
