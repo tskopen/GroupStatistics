@@ -433,10 +433,13 @@ check($provenance['rank_source'] === 'import' && $provenance['score_source'] ===
 
 $wingSchemaColumns = $db->query('PRAGMA table_info(scoring_publication_squadrons)')->fetchAll(PDO::FETCH_COLUMN, 1);
 $draftSchemaColumns = $db->query('PRAGMA table_info(scoring_drafts)')->fetchAll(PDO::FETCH_COLUMN, 1);
+$draftScoreSchemaColumns = $db->query('PRAGMA table_info(scoring_draft_scores)')->fetchAll(PDO::FETCH_COLUMN, 1);
 check(in_array('wing_rank', $wingSchemaColumns, true)
     && in_array('overall_wing_ranks', $draftSchemaColumns, true)
+    && !in_array('wing_score', $draftScoreSchemaColumns, true)
+    && !in_array('wing_score', $wingSchemaColumns, true)
     && (bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scoring_publication_imports'")->fetchColumn(),
-    'overall wing rank storage, draft import ranks, and historical import audit migration are installed');
+    'overall wing rank storage replaces duplicate wing-score columns and preserves full-reimport audit');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='squadrons'")->fetchColumn(),'core schema migration creates squadrons');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_subscriptions'")->fetchColumn(),'notification migration creates subscription table');
 check((bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_announcements'")->fetchColumn(),'announcement migration creates separate announcements table');

@@ -4,6 +4,12 @@ return static function(PDO $db):void{
  $add=static function(string $table,string $column,string $definition)use($db):void{$cols=$db->query('PRAGMA table_info('.$table.')')->fetchAll(PDO::FETCH_COLUMN,1);if(!in_array($column,$cols,true))$db->exec('ALTER TABLE '.$table.' ADD COLUMN '.$column.' '.$definition);};
  $add('scoring_drafts','overall_wing_ranks',"TEXT NOT NULL DEFAULT '{}'");
  $add('scoring_publication_squadrons','wing_rank','INTEGER CHECK (wing_rank IS NULL OR wing_rank BETWEEN 1 AND 40)');
+ // Migration 024 introduced a duplicate percentage field. Category average
+ // is the single source of truth, so remove the legacy columns.
+ foreach(['scoring_draft_scores','scoring_publication_scores'] as $table){
+  $columns=$db->query('PRAGMA table_info('.$table.')')->fetchAll(PDO::FETCH_COLUMN,1);
+  if(in_array('wing_score',$columns,true))$db->exec('ALTER TABLE '.$table.' DROP COLUMN wing_score');
+ }
  $weights=[];foreach($db->query('SELECT category_key,military_weight FROM scoring_categories')->fetchAll(PDO::FETCH_ASSOC) as $row)if((float)$row['military_weight']>0)$weights[(string)$row['category_key']]=true;
  if(count($weights)!==5)throw new RuntimeException('Migration 025 requires exactly five scored categories.');
  $ids=$db->query('SELECT id FROM scoring_publications ORDER BY id ASC')->fetchAll(PDO::FETCH_COLUMN);if(!$ids)return;
