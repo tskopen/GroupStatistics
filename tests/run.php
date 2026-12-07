@@ -145,6 +145,7 @@ $fullWingPreview = opaBuildPooledAverageImportPreview([
     $makeRawWingAssessmentSheet('AMI 5', static fn($sid) => $sid <= 10 ? 50 - $sid : 110 - $sid),
 ], $categoryRows);
 $fullWingAmiRows = $fullWingPreview['records'][(int)$categoryByKey['ami']['id']] ?? [];
+fwrite(STDOUT, 'WINGDEBUG ' . json_encode(['warnings'=>$fullWingPreview['warnings'],'rows'=>$fullWingAmiRows]) . "\n");
 check(count($fullWingAmiRows) === 10
     && abs((float)$fullWingAmiRows[1]['wing_score'] - 49.0) < 0.000001
     && abs((float)$fullWingAmiRows[10]['wing_score'] - 40.0) < 0.000001
