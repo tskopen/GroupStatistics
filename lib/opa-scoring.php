@@ -1168,7 +1168,9 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
             $categoryRecords[$sid] = [
                 'category_id' => (int)$categoryId,
                 'squadron_id' => (int)$sid,
-                'source_rank' => $wingRanks[$sid] ?? null,
+                // A category wing rank is meaningful only with the full
+                // forty-squadron comparison set; do not publish a partial rank.
+                'source_rank' => count($wingScores) === 40 ? ($wingRanks[$sid] ?? null) : null,
                 'category_rank' => null,
                 'category_score' => $wingScore,
                 'source_measurement' => 'Pooled mean of ' . $count . ' individual scores',
