@@ -1209,7 +1209,7 @@ function opaBuildPooledAverageImportPreview(array $sheets, array $categories, bo
     $groupWingRanks=[];
     foreach($overallWing['ranks'] as $sid=>$rank)if((int)$sid<=10)$groupWingRanks[(int)$sid]=(int)$rank;
     if($overallWing['coverage']!==40)$warnings[]='Overall wing ranking requires all 40 squadrons to have averages in all five scored categories; '.$overallWing['coverage'].' of 40 currently qualify.';
-    return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified,'wing_counts'=>$wingCounts,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage']];
+    return ['records'=>$records,'warnings'=>array_values(array_unique($warnings)),'identified_sheets'=>$identified,'wing_counts'=>$wingCounts,'wing_scores'=>$allCategoryScores,'overall_wing_ranks'=>$groupWingRanks,'overall_wing_coverage'=>$overallWing['coverage']];
 }
 
 /**
@@ -1549,7 +1549,7 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
     if($length<3||$length>240)throw new RuntimeException('Enter an import reason between 3 and 240 characters.');
     $validation=opaValidateHistoricalPublicationImport($db,$publicationId,$preview);
     if($validation['errors'])throw new RuntimeException(implode("\n",$validation['errors']));
-    $stmt=$db->prepare('SELECT id,category_key,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement FROM scoring_publication_scores WHERE publication_id=?');
+    $stmt=$db->prepare('SELECT id,category_key,squadron_id,category_rank,category_score,category_points,source_rank,source_measurement,wing_score FROM scoring_publication_scores WHERE publication_id=?');
     $stmt->execute([$publicationId]);$existing=[];
     foreach($stmt->fetchAll(PDO::FETCH_ASSOC) as $row)$existing[$row['category_key']][(int)$row['squadron_id']]=$row;
     $updates=[];$names=[];
@@ -1564,9 +1564,12 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
             // Category-level wing rank is calculated from the wing performance
             // pool when available; retain the previous value on a partial export.
             $wingRank=array_key_exists('source_rank',$record)&&$record['source_rank']!==null?$record['source_rank']:$old['source_rank'];
+            $wingScores=$preview['wing_scores'][(int)$categoryId]??[];
+            $wingScore=$wingScores[$sid]??$wingScores[(string)$sid]??$old['wing_score'];
             $updates[]=['id'=>(int)$old['id'],'category_key'=>$key,'squadron_id'=>$sid,
-                'before'=>['category_rank'=>(int)$old['category_rank'],'category_score'=>(float)$old['category_score'],'category_points'=>(float)$old['category_points'],'source_rank'=>$old['source_rank']!==null?(int)$old['source_rank']:null,'source_measurement'=>$old['source_measurement']],
+                'before'=>['category_rank'=>(int)$old['category_rank'],'category_score'=>(float)$old['category_score'],'category_points'=>(float)$old['category_points'],'source_rank'=>$old['source_rank']!==null?(int)$old['source_rank']:null,'source_measurement'=>$old['source_measurement'],'wing_score'=>$old['wing_score']!==null?(float)$old['wing_score']:null],
                 'rank'=>(int)$rank,'score'=>(float)$score,'points'=>11-(int)$rank,'wing_rank'=>$wingRank!==null?(int)$wingRank:null,
+                'wing_score'=>$wingScore!==null?(float)$wingScore:null,
                 'measurement'=>$record['source_measurement']??$old['source_measurement']];
             $names[$key]=(string)$category['display_name'];
         }
@@ -1575,17 +1578,38 @@ function opaApplyHistoricalPublicationImport(PDO $db,int $publicationId,array $p
     $db->beginTransaction();
     try{
         $before=[];$after=[];opaDisablePublicationImmutability($db);
-        $update=$db->prepare('UPDATE scoring_publication_scores SET category_rank=?,category_score=?,category_points=?,source_rank=?,source_measurement=? WHERE id=?');
+        $update=$db->prepare('UPDATE scoring_publication_scores SET category_rank=?,category_score=?,category_points=?,source_rank=?,source_measurement=?,wing_score=? WHERE id=?');
         foreach($updates as $item){
             $before[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id']]+$item['before'];
-            $after[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id'],'category_rank'=>$item['rank'],'category_score'=>$item['score'],'category_points'=>$item['points'],'source_rank'=>$item['wing_rank'],'source_measurement'=>$item['measurement']];
-            $update->execute([$item['rank'],$item['score'],$item['points'],$item['wing_rank'],$item['measurement'],$item['id']]);
+            $after[]=['category_key'=>$item['category_key'],'squadron_id'=>$item['squadron_id'],'category_rank'=>$item['rank'],'category_score'=>$item['score'],'category_points'=>$item['points'],'source_rank'=>$item['wing_rank'],'source_measurement'=>$item['measurement'],'wing_score'=>$item['wing_score']];
+            $update->execute([$item['rank'],$item['score'],$item['points'],$item['wing_rank'],$item['measurement'],$item['wing_score'],$item['id']]);
         }
-        $ranks=$preview['overall_wing_ranks']??[];
-        $hasCompleteOverallRanks=(int)($preview['overall_wing_coverage']??0)===40 && count($ranks)===10;
-        if($hasCompleteOverallRanks){
+        // Merge the imported 40-squadron category averages with previously stored
+        // averages. This lets a later workbook update only SAMI/AMI/etc. while
+        // retaining the other categories needed for the overall performance rank.
+        $storedWingStmt=$db->prepare('SELECT category_key,squadron_id,category_score FROM scoring_publication_wing_averages WHERE publication_id=?');
+        $storedWingStmt->execute([$publicationId]);
+        $mergedWingScores=[];
+        $categoryIdByKey=[];
+        foreach($validation['categories'] as $categoryId=>$category)$categoryIdByKey[(string)$category['category_key']]=(int)$categoryId;
+        foreach($storedWingStmt->fetchAll(PDO::FETCH_ASSOC) as $stored){
+            $categoryId=$categoryIdByKey[(string)$stored['category_key']]??null;
+            if($categoryId!==null)$mergedWingScores[$categoryId][(int)$stored['squadron_id']]=(float)$stored['category_score'];
+        }
+        foreach(($preview['wing_scores']??[]) as $categoryId=>$squadronScores){
+            foreach($squadronScores as $sid=>$score)$mergedWingScores[(int)$categoryId][(int)$sid]=(float)$score;
+        }
+        $saveWing=$db->prepare('INSERT INTO scoring_publication_wing_averages(publication_id,category_key,squadron_id,category_score) VALUES(?,?,?,?) ON CONFLICT(publication_id,category_key,squadron_id) DO UPDATE SET category_score=excluded.category_score');
+        foreach(($preview['wing_scores']??[]) as $categoryId=>$squadronScores){
+            $category=$validation['categories'][(int)$categoryId]??null;if(!$category)continue;
+            foreach($squadronScores as $sid=>$score)$saveWing->execute([$publicationId,(string)$category['category_key'],(int)$sid,(float)$score]);
+        }
+        $overallWing=opaCalculateOverallWingRanks($mergedWingScores,array_values($validation['categories']));
+        $ranks=[];
+        foreach($overallWing['ranks'] as $sid=>$rank)if((int)$sid<=10)$ranks[(int)$sid]=(int)$rank;
+        if($overallWing['coverage']===40 && count($ranks)===10){
             $updateRank=$db->prepare('UPDATE scoring_publication_squadrons SET wing_rank=? WHERE publication_id=? AND squadron_id=?');
-            foreach(range(1,10) as $sid)$updateRank->execute([(int)($ranks[$sid]??$ranks[(string)$sid]),$publicationId,$sid]);
+            foreach(range(1,10) as $sid)$updateRank->execute([$ranks[$sid],$publicationId,$sid]);
         }
         $db->prepare("UPDATE scoring_publications SET data_entry_method='excel',source_filename=?,records_processed=? WHERE id=?")->execute([basename($fileName),count($updates),$publicationId]);
         opaRecalculatePublicationSnapshots($db);opaEnablePublicationImmutability($db);
