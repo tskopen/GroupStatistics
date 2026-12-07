@@ -40,6 +40,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $submitted = $_POST['scores'] ?? [];
             $updates = [];
             $errors = [];
+            $scoredCategoryIds = array_fill_keys(array_map(static fn($category) => (int)$category['id'], array_filter($categories, static fn($category) => (float)($category['military_weight'] ?? 0) > 0)), true);
+            $overallScoreChanged = false;
             foreach ($categories as $category) {
                 $categoryId = (int)$category['id'];
                 for ($sid = 1; $sid <= 10; $sid++) {
@@ -63,6 +65,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $old = $lookup->fetch(PDO::FETCH_ASSOC) ?: [];
                     $rankChanged = ($old['category_rank'] === null ? null : (int)$old['category_rank']) !== $rank;
                     $scoreChanged = ($old['category_score'] === null ? null : (float)$old['category_score']) !== $score;
+                    if ($scoreChanged && isset($scoredCategoryIds[(int)$categoryId])) $overallScoreChanged = true;
                     $oldRankSource = $old['rank_source'] ?? ($old['entry_source'] ?? 'manual');
                     $oldScoreSource = $old['score_source'] ?? ($old['entry_source'] ?? 'manual');
                     $rankSource = $rankChanged ? (in_array($oldRankSource, ['import', 'modified'], true) ? 'modified' : 'manual') : $oldRankSource;
@@ -74,6 +77,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 if ($action === 'recalculate_ranks') {
                     opaRecalculateDraftRanks($db, $draftId, (int)($_POST['recalculate_category_id'] ?? 0));
+                }
+                if ($overallScoreChanged) {
+                    $db->prepare("UPDATE scoring_drafts SET overall_wing_ranks='{}' WHERE id=?")->execute([$draftId]);
                 }
                 $db->prepare('UPDATE scoring_drafts SET updated_by=?,updated_at=? WHERE id=?')->execute([$username, opaNow(), $draftId]);
                 $db->commit();

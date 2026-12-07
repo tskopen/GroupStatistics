@@ -1412,8 +1412,8 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
             rank_source=CASE WHEN CAST(? AS INTEGER)=1 THEN 'import' WHEN ? IS NULL THEN rank_source ELSE 'import' END,
             category_score=COALESCE(?,category_score),
             score_source=CASE WHEN ? IS NULL THEN score_source ELSE 'import' END,
-            source_rank=CASE WHEN CAST(? AS INTEGER)=1 THEN NULL ELSE COALESCE(?,source_rank) END,
-            source_measurement=COALESCE(?,source_measurement),
+            source_rank=?,
+            source_measurement=?,
             entry_source='import', validation_note=?, updated_at=?
             WHERE draft_id=? AND category_id=? AND squadron_id=?");
         $recordCount = 0;
@@ -1430,7 +1430,7 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
                     $clearRank, $record['category_rank'], $record['category_rank'],
                     $clearRank, $record['category_rank'],
                     $record['category_score'], $record['category_score'],
-                    $clearRank, $record['source_rank'],
+                    $record['source_rank'],
                     $record['source_measurement'], '', $now, $draftId, (int)$categoryId, (int)$squadronId,
                 ]);
                 $recordCount++;
@@ -1440,7 +1440,11 @@ function opaApplyImportPreview(PDO $db, int $draftId, array $preview, string $fi
         $insert = $db->prepare('INSERT OR REPLACE INTO scoring_imports(draft_id,file_name,file_sha256,records_processed,categories_json,imported_by,imported_at)
             VALUES(?,?,?,?,?,?,?)');
         $insert->execute([$draftId, basename($fileName), $fileHash, $recordCount, json_encode(array_values(array_unique($categoryNames))), $username, $now]);
-        if(isset($preview['overall_wing_ranks'])&&count($preview['overall_wing_ranks'])===10)$db->prepare('UPDATE scoring_drafts SET overall_wing_ranks=? WHERE id=?')->execute([json_encode($preview['overall_wing_ranks'],JSON_THROW_ON_ERROR),$draftId]);
+        $overallWingRanks = (int)($preview['overall_wing_coverage'] ?? 0) === 40
+            && isset($preview['overall_wing_ranks']) && count($preview['overall_wing_ranks']) === 10
+            ? json_encode($preview['overall_wing_ranks'], JSON_THROW_ON_ERROR)
+            : '{}';
+        $db->prepare('UPDATE scoring_drafts SET overall_wing_ranks=? WHERE id=?')->execute([$overallWingRanks, $draftId]);
         $db->prepare('UPDATE scoring_drafts SET updated_by=?,updated_at=? WHERE id=?')->execute([$username,$now,$draftId]);
         $db->commit();
         return $recordCount;
@@ -1800,6 +1804,8 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
 
         $updates = [];
         $afterRows = [];
+        $scoredKeys = array_fill_keys($db->query('SELECT category_key FROM scoring_categories WHERE military_weight>0')->fetchAll(PDO::FETCH_COLUMN), true);
+        $overallScoreChanged = false;
         foreach ($editData['categories'] as $category) {
             $key = $category['category_key'];
             $ranks = [];
@@ -1819,6 +1825,9 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
                     throw new RuntimeException($category['category_name'] . ': each squadron must have a unique rank from 1–10.');
                 }
                 $ranks[$rank] = true;
+                if (isset($scoredKeys[$key]) && abs((float)$existing['category_score'] - (float)$score) > 0.0000001) {
+                    $overallScoreChanged = true;
+                }
                 $updates[] = [
                     'id' => (int)$existing['id'],
                     'rank' => (int)$rank,
@@ -1845,6 +1854,9 @@ function opaCorrectPublication(PDO $db, int $publicationId, array $submitted, st
         }
         $descriptionStmt = $db->prepare('UPDATE scoring_publications SET description=? WHERE id=?');
         $descriptionStmt->execute([$description, $publicationId]);
+        if ($overallScoreChanged) {
+            $db->prepare('UPDATE scoring_publication_squadrons SET wing_rank=NULL WHERE publication_id=?')->execute([$publicationId]);
+        }
         opaRecalculatePublicationSnapshots($db);
         opaEnablePublicationImmutability($db);
 
