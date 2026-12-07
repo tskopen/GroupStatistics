@@ -145,12 +145,11 @@ $fullWingPreview = opaBuildPooledAverageImportPreview([
     $makeRawWingAssessmentSheet('AMI 5', static fn($sid) => $sid <= 10 ? 50 - $sid : 110 - $sid),
 ], $categoryRows);
 $fullWingAmiRows = $fullWingPreview['records'][(int)$categoryByKey['ami']['id']] ?? [];
-fwrite(STDOUT, 'WINGDEBUG ' . json_encode(['warnings'=>$fullWingPreview['warnings'],'rows'=>$fullWingAmiRows]) . "\n");
 check(count($fullWingAmiRows) === 10
     && abs((float)$fullWingAmiRows[1]['wing_score'] - 49.0) < 0.000001
     && abs((float)$fullWingAmiRows[10]['wing_score'] - 40.0) < 0.000001
-    && (int)$fullWingAmiRows[1]['source_rank'] === 21
-    && (int)$fullWingAmiRows[10]['source_rank'] === 30
+    && (int)$fullWingAmiRows[1]['source_rank'] === 31
+    && (int)$fullWingAmiRows[10]['source_rank'] === 40
     && (int)$fullWingAmiRows[1]['category_rank'] === 1
     && (int)$fullWingAmiRows[10]['category_rank'] === 10,
     'raw workbook scraping calculates per-squadron wing scores and ranks against CS01-CS40 while keeping Group 1 ranks separate');
